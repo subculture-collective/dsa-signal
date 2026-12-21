@@ -64,6 +64,9 @@ replaced with a distinct value. The settings are:
   `CONTROL_PLANE_RUNTIME_ROLE`, `CONTROL_PLANE_RETENTION_ROLE` and
   `CONTROL_PLANE_REVOCATION_ROLE` login roles.
 - **URLs:** `PUBLIC_BASE_URL`, `PWA_ORIGIN`, `FOUNDATION_BASE_URL`, `PORT`.
+  The web sign-in screen reads the same Foundation URL at build time from
+  `VITE_FOUNDATION_BASE_URL` (a `web/Dockerfile` build argument). A web build
+  without it cannot start sign-in.
 - **OIDC and MAS:** `OIDC_SECTOR`, `OIDC_EPOCH`, `OIDC_TRUSTED_PROXY_ADDRESS`,
   `MAS_CLIENT_ID`, `MAS_REDIRECT_URI`, and the paths to the MAS client secret,
   signing keys and cookie keys (`MAS_CLIENT_SECRET_PATH`,
