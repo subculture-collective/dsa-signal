@@ -74,6 +74,9 @@ importers:
 
   web:
     dependencies:
+      '@dsaslate/foundation-client':
+        specifier: 0.2.0
+        version: 0.2.0
       matrix-js-sdk:
         specifier: 42.0.0
         version: 42.0.0(patch_hash=7f63b142c2aab67d18023a9e3390bf929f9fb382f76462d87012e3fe6bf36c93)

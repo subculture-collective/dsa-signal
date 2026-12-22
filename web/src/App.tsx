@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Muta
 import { ConversationView, type PendingTextAttempt } from './features/conversations/ConversationView';
 import type { DirectConversation, LocalIdentityObservation, MatrixRuntime, MatrixSecurityState } from './matrix';
 import { parseMatrixUserId, parseSupportedDomainRoomId } from './matrix/identifiers';
+import type { IdentityOutcome, IdentitySignInPort } from './auth/identity-handoff';
 
 type RoomOperation = 'create' | 'join' | undefined;
 
@@ -68,6 +69,41 @@ export function beginSingleFlight(
   });
   flightRef.current = flight;
   return flight;
+}
+
+/** First sign-in step: a DSA handle starts the Foundation identity handoff. */
+export function IdentitySignIn({ identity, outcome }: { readonly identity?: IdentitySignInPort; readonly outcome: IdentityOutcome | 'checking' }) {
+  const [handle, setHandle] = useState('');
+  const [starting, setStarting] = useState(false);
+  const [notice, setNotice] = useState('');
+  const flight = useRef<Promise<void> | undefined>(undefined);
+  const checking = outcome === 'checking';
+  const start = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!identity || checking || starting) return;
+    const trimmed = handle.trim();
+    if (!trimmed) { setNotice('Enter your DSA handle to continue.'); return; }
+    setStarting(true);
+    setNotice('');
+    void beginSingleFlight(flight, () => identity.start(trimmed), () => {
+      setStarting(false);
+      setNotice('Sign-in could not be started. Please try again.');
+    });
+  };
+  const message = notice || (outcome === 'failed' ? 'Sign-in could not be completed. Please try again.' : '');
+  return (
+    <section aria-labelledby="identity-heading" className="border border-zinc-700 bg-zinc-900 p-5">
+      <h2 id="identity-heading" className="font-mono text-sm font-bold uppercase tracking-[0.12em]">Account access</h2>
+      <p className="mt-2 text-sm leading-6 text-zinc-300">Sign in with your DSA account first. You will confirm it on the DSA site and come back here to restore this tab’s encrypted workspace.</p>
+      <form onSubmit={start} className="mt-4 space-y-3">
+        <label className="block text-sm font-bold" htmlFor="dsa-handle">DSA handle
+          <input id="dsa-handle" value={handle} onChange={event => setHandle(event.target.value)} disabled={checking || starting} autoCapitalize="off" autoComplete="username" spellCheck={false} className="mt-1 block w-full border-2 border-zinc-600 bg-zinc-950 px-3 py-2 text-base text-white disabled:cursor-not-allowed disabled:opacity-60" />
+        </label>
+        <button type="submit" disabled={!identity || checking || starting} className="w-full border-2 border-lime-300 bg-lime-300 px-4 py-3 font-black uppercase text-zinc-950 hover:bg-lime-200 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-fuchsia-300 disabled:cursor-not-allowed disabled:opacity-60">{checking ? 'Checking sign-in…' : starting ? 'Opening DSA sign-in…' : 'Continue with DSA'}</button>
+      </form>
+      {message && <p role="status" aria-live="polite" aria-atomic="true" className="mt-3 text-sm font-bold text-fuchsia-200">{message}</p>}
+    </section>
+  );
 }
 
 export function SecurityState({ state }: { readonly state: MatrixSecurityState }) {
@@ -264,8 +300,9 @@ export function ConversationList({ conversations, selectedRoomId, onSelect }: { 
   </nav>;
 }
 
-export default function App({ runtime }: { readonly runtime?: MatrixRuntime }) {
+export default function App({ runtime, identity }: { readonly runtime?: MatrixRuntime; readonly identity?: IdentitySignInPort }) {
   const [security, setSecurity] = useState<MatrixSecurityState>('starting');
+  const [identityOutcome, setIdentityOutcome] = useState<IdentityOutcome | 'checking'>(identity ? 'checking' : 'none');
   const [signingIn, setSigningIn] = useState(false);
   const [signInNotice, setSignInNotice] = useState('');
   const [loggingOut, setLoggingOut] = useState(false);
@@ -303,6 +340,14 @@ export default function App({ runtime }: { readonly runtime?: MatrixRuntime }) {
     }).catch(() => { if (subscribed) setSecurity('failed'); });
     return () => { subscribed = false; unsubscribe?.(); };
   }, [runtime]);
+
+  useEffect(() => {
+    if (!identity) { setIdentityOutcome('none'); return; }
+    let live = true;
+    setIdentityOutcome('checking');
+    identity.outcome.then(next => { if (live) setIdentityOutcome(next); }, () => { if (live) setIdentityOutcome('failed'); });
+    return () => { live = false; };
+  }, [identity]);
 
   useEffect(() => {
     if (security !== 'ready' || !runtime?.gateway) { setConversations([]); setSelected(undefined); replacePendingAttempts(new Map()); return; }
@@ -352,7 +397,8 @@ export default function App({ runtime }: { readonly runtime?: MatrixRuntime }) {
         <div className="mt-7 grid gap-6 xl:grid-cols-[0.85fr_1.15fr]">
           <div className="space-y-6">
             <SecurityState state={security} />
-            {showSignIn && <section className="border border-zinc-700 bg-zinc-900 p-5">
+            {showSignIn && identityOutcome !== 'authenticated' && <IdentitySignIn identity={identity} outcome={identityOutcome} />}
+            {showSignIn && identityOutcome === 'authenticated' && <section className="border border-zinc-700 bg-zinc-900 p-5">
               <h2 className="font-mono text-sm font-bold uppercase tracking-[0.12em]">Account access</h2>
               <p className="mt-2 text-sm leading-6 text-zinc-300">Sign in directly with the secure service to restore this tab’s encrypted workspace.</p>
               <button type="button" onClick={signIn} disabled={signingIn} className="mt-4 w-full border-2 border-lime-300 bg-lime-300 px-4 py-3 font-black uppercase text-zinc-950 hover:bg-lime-200 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-fuchsia-300 disabled:cursor-not-allowed disabled:opacity-60">{signingIn ? 'Opening sign-in…' : 'Sign in'}</button>

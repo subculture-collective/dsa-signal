@@ -4,6 +4,8 @@ FROM ${NODE_IMAGE} AS build
 WORKDIR /src
 ARG VITE_BUILD_MARKER=development
 ENV VITE_BUILD_MARKER=$VITE_BUILD_MARKER
+ARG VITE_FOUNDATION_BASE_URL=
+ENV VITE_FOUNDATION_BASE_URL=$VITE_FOUNDATION_BASE_URL
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches ./patches
 COPY backend/package.json ./backend/package.json

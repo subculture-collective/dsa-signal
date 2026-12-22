@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App, { applyPendingAttemptCas, ConversationList, RehearsalReferences, RoomControls } from './App';
 import type { PendingTextAttempt } from './features/conversations/ConversationView';
+import type { IdentityOutcome, IdentitySignInPort } from './auth/identity-handoff';
 import type { DirectConversation, DirectTrustState, MatrixGateway, MatrixRuntime, VerificationState } from './matrix';
 
 const line = (peerUserId = '@first:test', roomEpoch = 1): DirectConversation => ({ roomId: '!shared:test' as never, peerUserId: peerUserId as never, roomEpoch, membership: 'joined' });
@@ -271,5 +272,41 @@ describe('G2 rehearsal references', () => {
     view.rerender(<StrictMode><RoomControls state="blocked" runtime={second} /></StrictMode>);
     view.rerender(<StrictMode><RoomControls state="ready" runtime={second} /></StrictMode>);
     expect((screen.getByLabelText('One peer') as HTMLInputElement).value).toBe('');
+  });
+});
+
+describe('identity sign-in screen', () => {
+  const blocked = () => ({ startup: Promise.resolve('blocked'), gateway: undefined, startSignIn: vi.fn(async () => undefined), logout: vi.fn(), close: vi.fn() }) as unknown as MatrixRuntime;
+  const port = (outcome: IdentityOutcome, start = vi.fn(async () => undefined)): IdentitySignInPort => ({ outcome: Promise.resolve(outcome), start });
+
+  it('asks for a DSA handle before the Matrix sign-in and starts the handoff with it', async () => {
+    const runtime = blocked(); const start = vi.fn(async () => undefined);
+    render(<StrictMode><App runtime={runtime} identity={port('none', start)} /></StrictMode>);
+    const button = await screen.findByRole('button', { name: 'Continue with DSA' });
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
+    fireEvent.click(button);
+    expect(await screen.findByText('Enter your DSA handle to continue.')).toBeTruthy();
+    expect(start).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('DSA handle'), { target: { value: '  alice.example ' } });
+    fireEvent.click(button);
+    await waitFor(() => expect(start).toHaveBeenCalledWith('alice.example'));
+    expect(runtime.startSignIn).not.toHaveBeenCalled();
+  });
+  it('continues to the existing Matrix sign-in after an authenticated exchange', async () => {
+    const runtime = blocked();
+    render(<App runtime={runtime} identity={port('authenticated')} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(runtime.startSignIn).toHaveBeenCalledOnce());
+    expect(screen.queryByLabelText('DSA handle')).toBeNull();
+  });
+  it('shows only a coarse message when the exchange or the start fails', async () => {
+    const start = vi.fn(async () => { throw new Error('detail that must not be shown'); });
+    render(<App runtime={blocked()} identity={port('failed', start)} />);
+    expect(await screen.findByText('Sign-in could not be completed. Please try again.')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('DSA handle'), { target: { value: 'alice.example' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with DSA' }));
+    expect(await screen.findByText('Sign-in could not be started. Please try again.')).toBeTruthy();
+    expect(screen.queryByText(/detail that must not be shown/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
   });
 });
