@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The reviewed Compose render goldens come from Docker Compose v5.7.0
-      # (Kvant's runner); the hosted image ships an older Compose.
+      # (the self-hosted runner); the hosted image ships an older Compose.
       - name: Install Docker Compose v5.7.0
         run: |
           set -euo pipefail
@@ -32,7 +32,7 @@ jobs:
           install -m 0755 docker-compose ~/.docker/cli-plugins/docker-compose
           rm docker-compose
           docker compose version
-      # The integration tests match Docker 29 CLI diagnostics (Kvant's runner);
+      # The integration tests match Docker 29 CLI diagnostics (the self-hosted runner);
       # the hosted image ships an older client.
       - name: Install Docker CLI 29.9.3
         run: |
