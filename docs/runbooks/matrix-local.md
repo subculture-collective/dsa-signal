@@ -205,6 +205,52 @@ docker compose --env-file deploy/locks/images.env --env-file /secure/dsa-signal/
 
 The second command is destructive cleanup/rollback for a fresh local setup.
 
+## Sign in against the local Foundation
+
+`make suite-up` starts the part of this topology that identity sign-in needs:
+the control-plane database, its migrations, the API, the web app and the
+gateway. It does not start Synapse, MAS or the Matrix database, so the Matrix
+sign-in that follows cannot finish here. Development only.
+
+1. In dsa-proto, run `make suite-up`. It serves the Foundation at
+   `https://app.slate.localtest.me:9443` on the Docker network `slate-suite`,
+   writes its CA certificate to
+   `${XDG_STATE_HOME:-~/.local/state}/dsa-slate/local-ca.crt` and creates the
+   test handle `registry.test`.
+2. Here, run `make suite-up`. The first run writes throwaway values to
+   `secrets/suite/`, which git ignores and only you can read. Nothing is
+   printed.
+3. Open `https://chat.localhost:8443`, accept the certificate warning (or trust
+   the CA as described above) and sign in as `registry.test`. The password is
+   `LOCAL_ROOT_PASSWORD` in dsa-proto's `deploy/local/docker-compose.yml`.
+4. `make suite-test` does the same in Chromium. If Playwright has no browser,
+   set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.
+5. `make suite-down` removes the containers, their data and `secrets/suite/`.
+   Then run `make suite-down` in dsa-proto.
+
+If the Foundation was recreated, it has a new CA. Run `make suite-up` here again
+to pick it up. To use a CA file at another path, set `FOUNDATION_CA`. Port 8443
+must be free, so stop any other run of this topology first.
+
+`deploy/local/suite.compose.yaml` is the overlay. It sets `FOUNDATION_BASE_URL`
+for the API and the web build, mounts the CA into the API container and points
+`NODE_EXTRA_CA_CERTS` at it, and joins the API to `slate-suite`. It also turns
+off the web container's log, because nginx would record the sign-in code in the
+return URL.
+
+Expected results:
+
+| Request | Status | Body |
+|---|---|---|
+| `POST /v1/identity/sessions` after sign-in | `201` | `{"version":"v1","result":"authenticated"}` and the `__Host-dsa_signal_session` cookie |
+| `POST /v1/entitlements/challenges` without a session | `401` | `rejected` |
+| `POST /v1/entitlements/challenges` with a session | `503` | `unavailable` |
+
+The `503` is correct. No membership issuer exists, and the Foundation cannot
+report a policy in the temporary namespace as `official`, so no valid issuer
+policy can exist yet and nobody can be admitted. The generated policy root has
+no private key on disk, so a policy cannot be signed for this stack either.
+
 ## Data, backup, rotation, and rollback
 
 `control-db-data` and `matrix-db-data` are separate volumes. The latter holds
