@@ -24,4 +24,8 @@ Run `make matrix-negative` when Matrix topology, routes, networks, or pinned
 images change. It is an expensive live transport-isolation rehearsal and is not
 part of the normal `make verify` path.
 
+Run `make suite-up suite-test` when identity sign-in, `deploy/local/suite.compose.yaml`
+or the gateway routes change. It needs dsa-proto's `make suite-up` running, so it
+is not part of `make verify`. Finish with `make suite-down`.
+
 Use narrower commands only when an issue explicitly asks for a smaller check.

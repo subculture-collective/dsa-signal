@@ -1,0 +1,26 @@
+# Overlay for compose.yaml: the control plane, web app and gateway, signing in
+# against the local Foundation that dsa-proto's `make suite-up` serves.
+# Development only. Use it through `make suite-up`, which starts only the
+# services sign-in needs; see docs/runbooks/matrix-local.md.
+services:
+  api:
+    environment:
+      FOUNDATION_BASE_URL: https://app.slate.localtest.me:9443
+      NODE_EXTRA_CA_CERTS: /run/slate/local-ca.crt
+    volumes:
+      - ${SUITE_FOUNDATION_CA:?set by make suite-up}:/run/slate/local-ca.crt:ro
+    # Foundation's gateway answers the *.slate.localtest.me names on this network.
+    networks:
+      slate-suite: {}
+  web:
+    build:
+      args:
+        VITE_FOUNDATION_BASE_URL: https://app.slate.localtest.me:9443
+    # Identity sign-in comes before the Matrix sign-in, so it does not wait for MAS.
+    depends_on: !reset {}
+    # nginx logs whole request lines, and Foundation returns to `/?code=…&state=…`.
+    logging: { driver: none }
+
+networks:
+  slate-suite:
+    external: true

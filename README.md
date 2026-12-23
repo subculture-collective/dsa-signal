@@ -92,6 +92,10 @@ not create the database roles or run migrations: create the roles, then run
 migration variables. Some migrations must run with the API stopped; read
 `docs/runbooks/` before upgrading a running deployment.
 
+To try sign-in locally against dsa-proto's local Foundation, run `make suite-up`
+there and then here. See
+[the local topology runbook](docs/runbooks/matrix-local.md#sign-in-against-the-local-foundation).
+
 ## Project layout
 
 - `backend/`: Node control plane (identity handoff, entitlements, OIDC

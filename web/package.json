@@ -14,6 +14,7 @@
     "test:task9-sas-startup-quarantine:chromium": "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium pnpm run test:task9-sas-startup-quarantine",
     "test:task9-local": "node ../scripts/test-task9-local.mjs",
     "test:g2-encrypted-direct-chat": "playwright test --config playwright.config.ts --project=g2-encrypted-direct-chat",
+    "test:suite": "playwright test --config playwright.suite.config.ts",
     "format": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.e2e-contract.json --noEmit",
     "preview": "vite preview --host 0.0.0.0"
   },
