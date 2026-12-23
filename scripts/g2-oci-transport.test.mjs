@@ -167,7 +167,10 @@ test("discarded response accounting and default retry sleep fail closed", async 
   const discard = new OciTransport({ resolver, request: async () => ({ status: 500, headers: {}, body: overLimit }) });
   await assert.rejects(discard.getDescriptor(url, descriptor, undefined, new Set([indexType]), { repository: "library/node" }), /byte limit/); assert.equal(overLimit.destroyed, true);
   let calls = 0;
-  const retry = new OciTransport({ resolver, chainTimeoutMs: 5, request: async () => { calls++; return response(503); } });
+  // A retry that fits inside the chain deadline is allowed. Fix the jitter at its
+  // longest, 49 ms, so the default sleep always outlasts the 5 ms deadline. Stop
+  // the clock so only the deadline timer can prevent the second request.
+  const retry = new OciTransport({ resolver, now: () => 0, random: () => .99, chainTimeoutMs: 5, request: async () => { calls++; return response(503); } });
   await assert.rejects(retry.getDescriptor(url, descriptor, undefined, new Set([indexType]), { repository: "library/node" }), /chain deadline/);
   await new Promise((resolve) => setTimeout(resolve, 60)); assert.equal(calls, 1);
 });
