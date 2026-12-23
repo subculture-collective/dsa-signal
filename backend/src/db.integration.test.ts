@@ -1,7 +1,9 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createServer, request as httpRequest } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
 import { createCipheriv, createHash, createHmac, randomBytes, randomUUID, webcrypto } from 'node:crypto';
-import { chmod, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer as createSocketServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +11,7 @@ import { promisify } from 'node:util';
 import { Pool, type PoolClient } from 'pg';
 import { CompactSign, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { applyControlPlaneMigration, assertCatalogManifest, assertControlPlaneCatalog, assertRetainedKeys, expectedControlPlaneMigrationChecksum, LATEST_CONTROL_PLANE_CATALOG } from './db.js';
+import { applyControlPlaneMigration, assertCatalogManifest, assertControlPlaneCatalog, assertRetainedKeys, expectedControlPlaneMigrationChecksum, LATEST_CONTROL_PLANE_CATALOG, OIDC_MAINTENANCE_LOCK } from './db.js';
 import { ChallengeRejectedError, createChallengeService } from './entitlements/challenge-service.js';
 import { createVerificationService, jwkThumbprint, parsePublicJwk, VerificationRejectedError, VerificationUnavailableError } from './entitlements/verify-entitlement.js';
 import { createSessionRepository } from './identity/session-repository.js';
@@ -1299,6 +1301,131 @@ describe('control-plane migration', () => {
       for (const secret of [compactPolicy, credential, signature, challenge, cookie]) expect(output.join('\n')).not.toContain(secret);
     } finally { errorSpy.mockRestore(); warnSpy.mockRestore(); logSpy.mockRestore(); api?.closeAllConnections(); if (api?.listening) await new Promise<void>((resolve, reject) => api!.close(error => error ? reject(error) : resolve())); if (foundationServer?.listening) await new Promise<void>((resolve, reject) => foundationServer!.close(error => error ? reject(error) : resolve())); await runtimePool.end(); await ownerPool.end(); await pool.query(`DROP DATABASE ${database}`); }
   }, 30_000);
+
+  it('starts without a fresh policy but admits nobody, and still refuses a fresh policy it cannot verify', async () => {
+    const database = `cp_startup_${suffix}`; const directory = await mkdtemp(join(tmpdir(), 'dsa-startup-')); const at = (name: string): string => join(directory, name);
+    await pool.query(`CREATE DATABASE ${database}`);
+    const connection = (user: string, password: string): string => `postgresql://${user}:${password}@127.0.0.1:${postgresPort}/${database}`;
+    const owner = new Pool({ connectionString: connection('postgres', 'test') }); const runtimePool = new Pool({ connectionString: connection(runtime, 'runtime-test-only') });
+    const count = async (from: string): Promise<number> => (await owner.query<{ count: number }>(`SELECT count(*)::int AS count FROM ${from}`)).rows[0]!.count;
+    const running = new Set<ReturnType<typeof spawn>>(); let foundation: ReturnType<typeof createTlsServer> | undefined;
+    try {
+      await applyControlPlaneMigration(owner, runtime, retention, undefined, revocation, evidenceKeyIds);
+      await exec('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', at('tls-key.pem'), '-out', at('tls-cert.pem'), '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost']);
+      const [root, otherRoot, issuer, holder] = await Promise.all([generateKeyPair('ES256'), generateKeyPair('ES256'), generateKeyPair('ES256'), generateKeyPair('ES256')]);
+      const rootDid = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'; const issuerDid = 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb'; const holderDid = 'did:plc:cccccccccccccccccccccccc';
+      const origin = 'https://pwa.example'; const redirect = 'https://oidc.example/upstream/callback/01J00000000000000000000000'; const version = 'startup-1'; const policyUri = `at://${rootDid}/us.dsaslate.temp.dsaPolicy/rkey`;
+      foundation = createTlsServer({ key: await readFile(at('tls-key.pem')), cert: await readFile(at('tls-cert.pem')) }, (req, res) => {
+        req.resume(); res.setHeader('content-type', 'application/json'); const now = new Date().toISOString();
+        res.end(JSON.stringify(req.url?.startsWith('/oauth/identity/v1/exchange') ? { did: holderDid, audience: origin, authenticatedAt: now, expiresIn: 60 }
+          : { uri: policyUri, provenance: { uri: policyUri, cid: 'bafy-startup', repoDid: rootDid, repoRev: 'startup', sequence: 0, observedAt: now, status: 'verified' }, authority: { status: 'official', policyUri, policyVersion: version, rootDid, evaluatedAt: now } }));
+      });
+      await new Promise<void>(resolve => foundation!.listen(0, resolve)); const foundationPort = (foundation.address() as { port: number }).port;
+
+      // The API listens on every address, so its peers are IPv6 wherever the host has IPv6.
+      const freePort = async (): Promise<{ port: number; host: string }> => { const probe = createSocketServer(); await new Promise<void>(resolve => probe.listen(0, resolve)); const { port, family } = probe.address() as { port: number; family: string }; await new Promise<void>(resolve => probe.close(() => resolve())); return { port, host: family === 'IPv6' ? '::1' : '127.0.0.1' }; };
+      const secret = (): string => randomBytes(32).toString('base64url'); const clientSecret = secret(); const signing = await exportJWK((await generateKeyPair('RS256', { extractable: true })).privateKey);
+      await writeFile(at('client'), clientSecret, { mode: 0o600 }); await writeFile(at('cookies'), JSON.stringify([secret()]), { mode: 0o600 }); await writeFile(at('jwks'), JSON.stringify({ keys: [{ ...signing, kid: 'startup', use: 'sig', alg: 'RS256' }] }), { mode: 0o600 }); await mkdir(at('floor'), { mode: 0o700 });
+      const environment: Record<string, string> = {
+        PATH: process.env.PATH ?? '', NODE_EXTRA_CA_CERTS: at('tls-cert.pem'), APP_ENV: 'development', DATABASE_URL: connection(runtime, 'runtime-test-only'), CONTROL_PLANE_RUNTIME_ROLE: runtime, CONTROL_PLANE_RETENTION_ROLE: retention, CONTROL_PLANE_REVOCATION_ROLE: revocation,
+        PUBLIC_BASE_URL: origin, PWA_ORIGIN: origin, FOUNDATION_BASE_URL: `https://localhost:${foundationPort}`, OIDC_SECTOR: 'https://oidc.example', OIDC_EPOCH: 'AAAAAAAAAAAAAAAAAAAAAA', OIDC_TRUSTED_PROXY_ADDRESS: (await freePort()).host, MAS_CLIENT_ID: 'dsa-signal', MAS_REDIRECT_URI: redirect,
+        MAS_CLIENT_SECRET_PATH: at('client'), OIDC_COOKIE_KEYS_PATH: at('cookies'), OIDC_SIGNING_JWKS_PATH: at('jwks'), OIDC_RESTORE_FLOOR_DIR: at('floor'), OIDC_RESTORE_FLOOR_HEAD: 'BQSLpPDcieO3Yt-iBZbnZTblaCULvwaJAAxi4Pd8TtA', COOKIE_SECURE: 'true', COOKIE_KEY: secret(),
+        ...Object.fromEntries(['SUBJECT', 'ENVELOPE', 'CHALLENGE', 'SESSION_BINDING', 'JTI', 'IDEMPOTENCY', 'REQUEST_FINGERPRINT', 'OIDC_ADAPTER', 'OIDC_INDEX', 'REVOCATION_EVIDENCE'].map(name => [`${name}_KEY_RING`, JSON.stringify({ active: 'v1', keys: { v1: secret() } })])),
+        ROOT_DIDS: JSON.stringify([rootDid]), ROOT_PUBLIC_JWKS: JSON.stringify({ [`${rootDid}#root`]: parsePublicJwk(await exportJWK(root.publicKey)) }), AUTHORITY_POLICY_VERSION: version, POLICY_MAX_STALENESS_SECONDS: '300',
+      };
+
+      const warning = 'no active fresh issuer policy: entitlement requests will answer 503';
+      type Reply = { status: number; headers: import('node:http').IncomingHttpHeaders; body: string };
+      /** Runs the real entry point; resolves once it listens or exits. */
+      const start = async (changes: Record<string, string> = {}) => {
+        const { port, host } = await freePort(); let output = '';
+        const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts'], { cwd: fileURLToPath(new URL('..', import.meta.url)), env: { ...environment, ...changes, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] }); running.add(child);
+        const exited = new Promise<number | null>(resolve => child.once('exit', code => { running.delete(child); resolve(code); }));
+        const listening = new Promise<'listening'>(resolve => { for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += String(chunk); if (output.includes(`api listening on ${port}`)) resolve('listening'); }); });
+        const state = await Promise.race([listening, exited]);
+        const request = (path: string, method = 'GET', headers: Record<string, string> = {}, body = ''): Promise<Reply> => new Promise((resolve, reject) => { const req = httpRequest({ host, port, path, method, headers: { ...headers, ...(body ? { 'content-length': String(Buffer.byteLength(body)) } : {}) } }, res => { let text = ''; res.on('data', chunk => { text += String(chunk); }); res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: text })); }); req.on('error', reject); req.end(body); });
+        const api = (path: string, body: unknown, cookie = ''): Promise<Reply> => request(path, 'POST', { accept: 'application/json', 'content-type': 'application/json', origin, ...(cookie ? { cookie } : {}) }, JSON.stringify(body));
+        return { state, output: () => output, request, api, stop: async () => { child.kill('SIGTERM'); await exited; } };
+      };
+      type Running = Awaited<ReturnType<typeof start>>;
+      const signIn = async (api: Running): Promise<string> => { const response = await api.api('/v1/identity/sessions', { version: 'v1', code: 'A'.repeat(43), verifier: 'B'.repeat(43), audience: origin }); expect([response.status, response.body]).toEqual([201, '{"version":"v1","result":"authenticated"}']); return response.headers['set-cookie']![0]!.split(';')[0]!; };
+      const publicJwk = parsePublicJwk(await exportJWK(holder.publicKey)); const jkt = jwkThumbprint(publicJwk);
+      const challenge = (api: Running, cookie: string): Promise<Reply> => api.api('/v1/entitlements/challenges', { version: 'v1', jkt }, cookie);
+      const verification = async (api: Running, cookie: string, value: string): Promise<Reply> => {
+        const jti = secret(); const now = Math.floor(Date.now() / 1000);
+        const credential = await new CompactSign(Buffer.from(JSON.stringify({ iss: issuerDid, sub: holderDid, aud: 'dsa-signal', iat: now - 1, exp: now + 600, jti, cnf: { jkt }, entitlement: 'chat', policyVersion: version }))).setProtectedHeader({ alg: 'ES256', typ: 'dsa-signal-membership+jwt', kid: `${issuerDid}#key` }).sign(issuer.privateKey);
+        const signature = Buffer.from(await webcrypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, holder.privateKey, Buffer.from(`dsa-signal-proof:v1\n${value}\n${origin}\ndsa-signal\n${holderDid}\n${jkt}\n${jti}`))).toString('base64url');
+        return api.api('/v1/entitlements/verifications', { version: 'v1', credential, publicJwk, challenge: value, signature, idempotencyKey: secret() }, cookie);
+      };
+      const forwarded = { host: 'pwa.example', 'x-forwarded-host': 'pwa.example', 'x-forwarded-proto': 'https' }; const verifier = secret();
+      /** Walks the MAS authorization request and returns what MAS would receive. */
+      const authorize = async (api: Running, session: string): Promise<{ code: string | null; error: string | null }> => {
+        const jar = new Map<string, string>(); const keep = (response: Reply): Reply => { for (const value of response.headers['set-cookie'] ?? []) { const pair = value.split(';')[0]!; jar.set(pair.split('=')[0]!, pair); } return response; }; const cookies = (): string => [...jar.values(), session].join('; ');
+        const query = new URLSearchParams({ client_id: 'dsa-signal', redirect_uri: redirect, response_type: 'code', scope: 'openid dsa_signal_entitlement', state: 'state', nonce: 'nonce', code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256' });
+        expect(keep(await api.request(`/oidc/auth?${query}`, 'GET', forwarded)).status).toBe(303);
+        const page = await api.request('/oidc/interaction', 'GET', { ...forwarded, cookie: cookies() }); expect(page.status).toBe(200); const csrf = /name="csrf" value="([A-Za-z0-9_-]{43})"/.exec(page.body)![1]!;
+        const consent = keep(await api.request('/oidc/interaction', 'POST', { ...forwarded, origin, cookie: cookies(), 'content-type': 'application/x-www-form-urlencoded' }, `csrf=${csrf}`)); expect(consent.status).toBe(303);
+        const resumed = await api.request(new URL(consent.headers.location!, origin).pathname, 'GET', { ...forwarded, cookie: cookies() }); expect(resumed.status).toBe(303); const target = new URL(resumed.headers.location!); expect(target.origin + target.pathname).toBe(redirect); return { code: target.searchParams.get('code'), error: target.searchParams.get('error') };
+      };
+      const redeem = (api: Running, code: string): Promise<Reply> => api.request('/oidc/token', 'POST', { ...forwarded, authorization: `Basic ${Buffer.from(`dsa-signal:${clientSecret}`).toString('base64')}`, 'content-type': 'application/x-www-form-urlencoded' }, new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirect, code_verifier: verifier }).toString());
+      const tokens = "oidc.provider_artifacts WHERE model='AccessToken'"; const codes = "oidc.provider_artifacts WHERE model='AuthorizationCode'";
+      const unavailable = [503, '{"version":"v1","result":"rejected","error":"unavailable"}'];
+      /** The API is up and signs people in, but no path admits them. */
+      const expectNobodyAdmitted = async (api: Running, sessions: readonly string[], heldCode: string): Promise<void> => {
+        expect(api.state, api.output()).toBe('listening'); expect(api.output().split(warning)).toHaveLength(2);
+        const health = await api.request('/health'); expect([health.status, health.body]).toEqual([200, '{"status":"ok"}']);
+        const before = [await count(tokens), await count(codes), await count('oidc.authorization_contexts'), await count('control_plane.entitlements')];
+        for (const session of [...sessions, await signIn(api)]) {
+          const [challenged, verified] = [await challenge(api, session), await verification(api, session, secret())];
+          expect([challenged.status, challenged.body]).toEqual(unavailable); expect([verified.status, verified.body]).toEqual(unavailable);
+          expect(await authorize(api, session)).toEqual({ code: null, error: 'access_denied' });
+        }
+        const token = await redeem(api, heldCode); expect(token.status).toBeGreaterThanOrEqual(400); expect(token.body).not.toContain('token"');
+        expect([await count(tokens), await count(codes), await count('oidc.authorization_contexts'), await count('control_plane.entitlements')]).toEqual(before);
+      };
+
+      // No policy at all.
+      const without = await start(); await expectNobodyAdmitted(without, [], secret()); await without.stop();
+
+      // With a fresh policy the same requests succeed, so the refusals above and below come from the policy.
+      const issuedAt = Math.floor(Date.now() / 1000) - 1;
+      const compact = await new CompactSign(Buffer.from(JSON.stringify({ version: 'v1', policyVersion: version, policyUri, rootDid, issuedAt, freshUntil: issuedAt + 300, issuers: [{ did: issuerDid, policies: [{ version, state: 'active', transitionedAt: 0 }], keys: [{ kid: `${issuerDid}#key`, state: 'active', transitionedAt: 0, publicJwk: parsePublicJwk(await exportJWK(issuer.publicKey)) }] }] }))).setProtectedHeader({ alg: 'ES256', typ: 'dsa-signal-issuer-policy+jws', kid: `${rootDid}#root` }).sign(root.privateKey);
+      const authority = JSON.stringify({ uri: policyUri, provenance: { uri: policyUri, cid: 'bafy-startup', repoDid: rootDid, repoRev: 'startup', sequence: 0, observedAt: new Date().toISOString(), status: 'verified' }, authority: { status: 'official', policyUri, policyVersion: version, rootDid, evaluatedAt: new Date().toISOString() } });
+      await createComposition(getConfig(environment), runtimePool, async () => new Response(authority, { headers: { 'content-type': 'application/json' } })).policyRefresh.refresh(compact);
+      const fresh = await start(); expect(fresh.state, fresh.output()).toBe('listening'); expect(fresh.output()).not.toContain(warning);
+      const session = await signIn(fresh); const issued = await challenge(fresh, session); expect(issued.status).toBe(201);
+      expect((await verification(fresh, session, (JSON.parse(issued.body) as { challenge: string }).challenge)).status).toBe(200);
+      const redeemed = await authorize(fresh, session); expect((await redeem(fresh, redeemed.code!)).status).toBe(200);
+      const held = await authorize(fresh, session); expect(held.code).toMatch(/^[A-Za-z0-9_-]{43}$/); await fresh.stop();
+
+      // A fresh policy that no longer verifies stops startup.
+      const changed: Record<string, string>[] = [
+        { ROOT_PUBLIC_JWKS: JSON.stringify({ [`${rootDid}#root`]: parsePublicJwk(await exportJWK(otherRoot.publicKey)) }) }, { AUTHORITY_POLICY_VERSION: 'startup-2' }, { POLICY_MAX_STALENESS_SECONDS: '60' },
+      ];
+      const refused = await Promise.all(changed.map(changes => start(changes)));
+      for (const api of refused) { expect(api.state, api.output()).toBe(1); expect(api.output()).toContain('policy unavailable'); expect(api.output()).not.toContain(warning); }
+
+      // So does a database failure in the policy lookup: it is never reported as a missing policy. The catalog check reads
+      // this table too, so the API is held at its write fence, past that check, before the table is locked.
+      const blocker = await owner.connect(); const waiting = (query: string): string => `pg_stat_activity WHERE datname='${database}' AND wait_event_type='Lock' AND query LIKE '%${query}%'`;
+      try {
+        await blocker.query('SELECT pg_advisory_lock($1)', [OIDC_MAINTENANCE_LOCK]); const starting = start();
+        await expect.poll(() => count(waiting('pg_advisory_xact_lock_shared')), { timeout: 20_000 }).toBe(1);
+        await blocker.query('BEGIN'); await blocker.query('LOCK TABLE control_plane.active_policy IN ACCESS EXCLUSIVE MODE'); await blocker.query('SELECT pg_advisory_unlock($1)', [OIDC_MAINTENANCE_LOCK]);
+        await expect.poll(async () => (await owner.query(`SELECT pg_cancel_backend(pid) FROM ${waiting('FROM control_plane.active_policy')}`)).rowCount, { timeout: 20_000 }).toBe(1);
+        const failed = await starting; expect(failed.state, failed.output()).toBe(1); expect(failed.output()).toContain('canceling statement due to user request'); expect(failed.output()).not.toContain(warning);
+      } finally { await blocker.query('ROLLBACK'); blocker.release(true); }
+
+      // The policy lapses while the session, its entitlement and an unredeemed code are all still live.
+      await owner.query("UPDATE control_plane.policy_snapshots SET signed_at=signed_at-interval '1 hour',verified_at=verified_at-interval '1 hour',created_at=created_at-interval '1 hour',fresh_until=fresh_until-interval '1 hour'");
+      expect(await count("control_plane.entitlements WHERE status='active' AND expires_at>clock_timestamp()")).toBe(1); expect(await count(`${codes} AND consumed_at IS NULL AND expires_at>clock_timestamp()`)).toBe(1);
+      const stale = await start(); await expectNobodyAdmitted(stale, [session], held.code!); await stale.stop();
+    } finally {
+      for (const child of running) child.kill('SIGKILL');
+      foundation?.closeAllConnections(); if (foundation?.listening) await new Promise<void>(resolve => foundation!.close(() => resolve()));
+      await runtimePool.end(); await owner.end(); await pool.query(`DROP DATABASE ${database} WITH (FORCE)`); await rm(directory, { recursive: true, force: true });
+    }
+  }, 120_000);
 
   it('runs Slice 5 transaction disposition paths against a checked-out PostgreSQL client', async () => {
     const real = await pool.connect();

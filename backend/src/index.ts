@@ -25,7 +25,10 @@ try {
   await client.query('BEGIN');
   startupTransaction = true;
   await acquireRuntimeWriteFence(client);
-  await composition.policyRefresh.loadActive(client);
+  // A policy that exists and is fresh must still verify, or startup stops. With none, the API runs but admits nobody.
+  const fresh = await client.query('SELECT 1 FROM control_plane.active_policy a JOIN control_plane.policy_snapshots p ON p.id=a.snapshot_id WHERE a.singleton=true AND p.fresh_until>clock_timestamp()');
+  if (fresh.rowCount) await composition.policyRefresh.loadActive(client);
+  else console.warn('no active fresh issuer policy: entitlement requests will answer 503');
   await client.query('COMMIT');
   startupTransaction = false;
   client.release(); client = undefined;
