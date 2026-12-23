@@ -18,8 +18,6 @@ services:
         VITE_FOUNDATION_BASE_URL: https://app.slate.localtest.me:9443
     # Identity sign-in comes before the Matrix sign-in, so it does not wait for MAS.
     depends_on: !reset {}
-    # nginx logs whole request lines, and Foundation returns to `/?code=…&state=…`.
-    logging: { driver: none }
 
 networks:
   slate-suite:

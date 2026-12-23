@@ -17,5 +17,6 @@ RUN pnpm --filter '*web' run build
 FROM ${NGINX_IMAGE}
 ARG BUILD_MARKER
 LABEL org.dsa-signal.build-marker=$BUILD_MARKER
+COPY web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /src/web/dist /usr/share/nginx/html
 EXPOSE 80

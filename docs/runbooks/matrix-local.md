@@ -234,9 +234,7 @@ must be free, so stop any other run of this topology first.
 
 `deploy/local/suite.compose.yaml` is the overlay. It sets `FOUNDATION_BASE_URL`
 for the API and the web build, mounts the CA into the API container and points
-`NODE_EXTRA_CA_CERTS` at it, and joins the API to `slate-suite`. It also turns
-off the web container's log, because nginx would record the sign-in code in the
-return URL.
+`NODE_EXTRA_CA_CERTS` at it, and joins the API to `slate-suite`.
 
 Expected results:
 

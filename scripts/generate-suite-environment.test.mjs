@@ -38,7 +38,6 @@ test('the overlay changes only what signing in against the local Foundation need
   api.volumes.push({ type: 'bind', source: '/dev/null', target: '/run/slate/local-ca.crt', read_only: true, bind: {} });
   api.networks['slate-suite'] = {};
   web.build.args.VITE_FOUNDATION_BASE_URL = foundation;
-  web.logging = { driver: 'none' };
   delete web.depends_on;
   expected.networks['slate-suite'] = { name: 'slate-suite', ipam: {}, external: true };
   assert.deepEqual(render('-f', 'deploy/local/suite.compose.yaml'), expected);
