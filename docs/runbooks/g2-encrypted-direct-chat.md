@@ -6,7 +6,7 @@ an external verdict.
 
 ## Approved first host and destructive boundary
 
-- Run the first rehearsal host-locally on the **NUC** with an interactive headed
+- Run the first rehearsal host-locally on the **app-server** with an interactive headed
   browser.
 - Use two newly provisioned, entitled, **disposable** accounts that have never
   bootstrapped Matrix cross-signing.
@@ -31,7 +31,7 @@ deploy/local/.env.g2
 
 It is covered by the repository's `.env.*` ignore rule and must never be added
 to Git. Create it from the tracked shape, then replace every placeholder with
-the NUC's existing runnable values:
+the app server's existing runnable values:
 
 ```bash
 install -m 0600 deploy/local/example.env deploy/local/.env.g2
@@ -48,7 +48,7 @@ Requirements:
   `https://matrix.localhost:8443` as defined by the locked topology;
 - `MATRIX_LOCAL_SECRETS_DIR`, `OIDC_SIGNING_JWKS_SOURCE`,
   `OIDC_COOKIE_KEYS_SOURCE`, and `OIDC_RESTORE_FLOOR_DIR` resolve to the existing
-  NUC inputs. Prefer absolute paths for the future launcher contract;
+  app-server inputs. Prefer absolute paths for the future launcher contract;
 - secret directories remain owner-only (`0700`), secret inputs are regular
   non-symlinks, and no secret value is printed, pasted into commands, or stored
   in browser/evidence output;

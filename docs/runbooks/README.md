@@ -21,4 +21,4 @@ Good runbooks include:
 - [Future host-local G2 trust contract](g2-host-trust-contract.md) — dormant
   snapshot helper assumptions and cleanup boundary.
 - [External encrypted direct-chat G2 rehearsal](g2-encrypted-direct-chat.md) —
-  approved NUC/disposable-account environment and external evidence boundary.
+  approved app-server/disposable-account environment and external evidence boundary.
