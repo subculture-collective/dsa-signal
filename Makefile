@@ -55,6 +55,7 @@ web-image: build ## Build and smoke-check the locked web image
 	docker build --build-arg "NODE_IMAGE=$$(node scripts/read-image-lock.mjs NODE_IMAGE)" --build-arg "NGINX_IMAGE=$$(node scripts/read-image-lock.mjs NGINX_IMAGE)" --build-arg BUILD_MARKER=local-verify --build-arg VITE_BUILD_MARKER=local-verify --tag dsa-signal-web-verify:local --file web/Dockerfile .
 	test "$$(docker image inspect --format '{{ index .Config.Labels "org.dsa-signal.build-marker" }}' dsa-signal-web-verify:local)" = local-verify
 	docker run --rm --network none --entrypoint nginx dsa-signal-web-verify:local -t
+	bash scripts/check-web-log.sh dsa-signal-web-verify:local
 	docker image rm dsa-signal-web-verify:local
 
 compose-config:
