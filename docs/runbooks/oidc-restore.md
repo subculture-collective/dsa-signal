@@ -79,6 +79,9 @@ keep traffic blocked until the ledger is migrated. Legacy v2 signs a
    later startup/refresh reselects the latest floor. No
    rollbackable database high-water mark is used. If Foundation or the signer
    is unavailable, keep traffic blocked.
+   The purge removed the active policy. Until this bootstrap succeeds the API can
+   start, but it admits nobody and logs that at startup. A successful start or
+   health check is therefore not evidence that the bootstrap worked.
    Validate versioned catalog,
    exact ACLs, retained-key references, envelope decryption, and plaintext
    canaries again before reopening traffic.
