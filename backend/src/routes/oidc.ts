@@ -143,8 +143,10 @@ export function createOidcDispatcher(options: Readonly<{ issuer: string; trusted
     const resume = /^\/oidc\/auth\/([A-Za-z0-9_-]{43})$/.test(path);
     const isAuth = path === '/oidc/auth';
     if (query !== undefined && !isAuth) { missing(res); return true; }
-    const source = singleton(req, 'x-forwarded-for') ?? req.socket.remoteAddress ?? '';
-    if (req.socket.remoteAddress !== options.trustedProxyAddress || singleton(req, 'host') !== authority || singleton(req, 'x-forwarded-host') !== authority || singleton(req, 'x-forwarded-proto') !== 'https' || header(req, 'forwarded') || invalidXff(req) || !source || source.length > 64) { missing(res); return true; }
+    // A server that listens on IPv4 and IPv6 sees an IPv4 peer as ::ffff:192.0.2.1.
+    const peer = req.socket.remoteAddress?.replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, '');
+    const source = singleton(req, 'x-forwarded-for') ?? peer ?? '';
+    if (peer !== options.trustedProxyAddress || singleton(req, 'host') !== authority || singleton(req, 'x-forwarded-host') !== authority || singleton(req, 'x-forwarded-proto') !== 'https' || header(req, 'forwarded') || invalidXff(req) || !source || source.length > 64) { missing(res); return true; }
     const isInteraction = query === undefined && path === '/oidc/interaction' && (req.method === 'GET' || req.method === 'POST');
     const allowed = (req.method === 'GET' && query === undefined && ['/oidc/.well-known/openid-configuration', '/.well-known/oauth-authorization-server/oidc', '/oidc/jwks'].includes(path)) || (req.method === 'GET' && isAuth) || (req.method === 'GET' && query === undefined && resume) || (req.method === 'POST' && query === undefined && path === '/oidc/token') || isInteraction;
     if (!allowed) { missing(res); return true; }

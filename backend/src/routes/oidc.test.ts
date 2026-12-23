@@ -30,10 +30,10 @@ describe('OIDC ingress rate limiter', () => {
 });
 
 const trustedHeaders = { host: 'chat.example.test', 'x-forwarded-host': 'chat.example.test', 'x-forwarded-proto': 'https' };
-async function dispatchRequest(dispatcher: ReturnType<typeof createOidcDispatcher>, headers: Record<string, string>, body?: string, path = '/oidc/token'): Promise<{ status: number; headers: IncomingHttpHeaders; body: string }> {
+async function dispatchRequest(dispatcher: ReturnType<typeof createOidcDispatcher>, headers: Record<string, string>, body?: string, path = '/oidc/token', listenOn = '127.0.0.1'): Promise<{ status: number; headers: IncomingHttpHeaders; body: string }> {
   const server = createServer((request, response) => { dispatcher(request, response); });
   try {
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await new Promise<void>((resolve) => server.listen(0, listenOn, resolve));
     const address = server.address(); if (!address || typeof address === 'string') throw new Error('not listening');
     return await new Promise((resolve, reject) => {
       const request = httpRequest({ host: '127.0.0.1', port: address.port, path, method: 'POST', headers: { ...trustedHeaders, ...headers } }, (response) => {
@@ -59,6 +59,13 @@ describe('OIDC dispatcher token ingress', () => {
     const rejected = await dispatchRequest(handler, { 'transfer-encoding': 'chunked' }, 'a'.repeat(4097));
     expect(rejected).toMatchObject({ status: 400, body: '{"error":"invalid_request"}', headers: { connection: 'close', 'cache-control': 'no-store', 'content-type': 'application/json', 'referrer-policy': 'no-referrer' } });
     expect(calls).toBe(1);
+  });
+
+  it('knows its IPv4 proxy when it listens on IPv6 as well, as the API does', async () => {
+    const handler = (trustedProxyAddress: string) => createOidcDispatcher({ issuer: 'https://chat.example.test/oidc', trustedProxyAddress }, {} as never, undefined, (_request, response) => { response.writeHead(204); response.end(); });
+    expect((await dispatchRequest(handler('127.0.0.1'), {}, 'x', '/oidc/token', '::')).status).toBe(204);
+    expect((await dispatchRequest(handler('127.0.0.2'), {}, 'x', '/oidc/token', '::')).status).toBe(404);
+    expect((await dispatchRequest(handler('::1'), {}, 'x', '/oidc/token', '::')).status).toBe(404);
   });
 
   it('rejects malformed, duplicate, comma, oversized content lengths and content encoding before the provider', async () => {
