@@ -297,7 +297,11 @@ const resolveCrossSigningDisposition = async (raw: ReturnType<typeof createClien
     const postQuery = await querySelf(raw, session.userId); const published = classifyPublic(postQuery, session.userId); const postLocal = await localState(crypto); const postStatus = await crypto.getCrossSigningStatus(); const postSsss = await ssssState(raw, postStatus.privateKeysInSecretStorage); const postDevices = rawDevices(postQuery, session, published.ids?.[1]); const postCurrent = postDevices?.find(device => device.id === session.deviceId); const postOwn = await crypto.getOwnDeviceKeys(); const postMatches = postCurrent !== undefined && postCurrent.ed25519 === postOwn.ed25519 && postCurrent.curve25519 === postOwn.curve25519;
     if (!madeRequest || published.state !== 'complete' || postLocal.state !== 'complete' || !postLocal.publicKeysOnDevice || !sameKeys(published.ids, postLocal.ids) || postSsss !== 'none' || !postMatches || !await verifyRawChain(postQuery, session) || !await trustedIdentity(crypto, session)) throw new Error('cross-signing-publish-mismatch');
     return (await store.compareAndSetBootstrapDisposition(disposition, 'published', binding))?.state === 'published' ? 'published' : 'recovery-required';
-  } catch { const current = await store.getBootstrapDisposition({ profileId: session.profileId }); if (current.state !== 'recovery-required') await store.compareAndSetBootstrapDisposition(current, 'recovery-required', binding); return 'recovery-required'; }
+  } catch (error) {
+    // Nothing was attempted yet, so a failed request says nothing about the keys. A later start looks again.
+    if (disposition.state !== 'pending-uia') throw error;
+    const current = await store.getBootstrapDisposition({ profileId: session.profileId }); if (current.state !== 'recovery-required') await store.compareAndSetBootstrapDisposition(current, 'recovery-required', binding); return 'recovery-required';
+  }
 };
 export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: string) => Promise<{ accessToken: string; refreshToken?: string; expiry: Date }>, dependencies: BootstrapDependencies): ClientBootstrapPort {
   return { begin(session: MatrixSession, signal: AbortSignal): ClientBootstrapOperation {

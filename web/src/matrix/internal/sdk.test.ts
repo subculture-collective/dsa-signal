@@ -378,6 +378,14 @@ describe('Matrix SDK adapter', () => {
       expect(disposition.state).not.toBe('pending-uia'); expect(disposition.state).not.toBe('published');
     }
   });
+  it.each([['never-attempted', 'query'], ['published', 'query'], ['published', 'secret storage']] as const)('does not store a failed request as lost keys (%s, %s)', async (state, failing) => {
+    const cas = vi.fn(); const start = vi.fn();
+    const store = { getBootstrapDisposition: async () => ({ profileId: session.profileId, state, generation: 1 }), compareAndSetBootstrapDisposition: cas };
+    const secretStorage = failing === 'query' ? ssss('none') : { isStored: async () => { throw new Error('unreachable'); } };
+    const raw = { on: () => {}, initRustCrypto: async () => {}, getCrypto: () => validCrypto(), secretStorage, downloadKeysForUsers: async () => { if (failing === 'query') throw new Error('unreachable'); return publishedResponse(); }, startClient: start, stopClient: async () => {} };
+    sdk.createClient.mockReturnValue(raw); const operation = createSdkBootstrapPort(async () => ({ accessToken: 'a', expiry: new Date() }), { store: store as never, verifyRawChain: async () => true }).begin(session, new AbortController().signal);
+    await expect(operation.readiness).rejects.toThrow('bootstrap_blocked'); expect(start).not.toHaveBeenCalled(); expect(cas).not.toHaveBeenCalled();
+  });
   it('fails closed for every invalid raw proof or durable bootstrap branch', async () => {
     const mutate = (result: ReturnType<typeof publishedResponse>, name: string): ReturnType<typeof publishedResponse> => {
       if (name === 'failures') return { ...result, failures: { test: {} } };
