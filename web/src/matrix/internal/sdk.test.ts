@@ -708,6 +708,31 @@ describe('Matrix SDK adapter', () => {
     expect(sendMessage).toHaveBeenCalledWith('!r:test', { msgtype: 'm.text', body: 'hello' }, 'txn');
     expect(timeline.at(-1)).toMatchObject([{ delivery: 'homeserver-accepted', eventId: '$sent', plaintext: 'hello' }]);
   });
+  it.each([['key', 'sent'], ['room', 'refused']] as const)('a send overtaken by a %s event is %s', async (event, outcome) => {
+    const created = vi.fn(async (value: object) => ({ ...value, baselineGeneration: 0, requiredGeneration: 0, generation: 1 }));
+    const trusted = fullTrust(); let late = 0; let emit: AdapterFixture['emit'] = () => undefined;
+    const fixture = await startAdapterFixture({ postRoom: directRoom, ...trusted, download: async users => { if (late > 0) { late -= 1; emit(event === 'key' ? 'keys' : 'room'); } return trusted.download(users); }, store: { ...strictStore(), createInitialTextOutboxRecord: created, recordOutboxAcceptance: async () => ({ kind: 'updated' as const, record: { state: 'homeserver-accepted' as const, eventId: '$sent', generation: 2 } }) } });
+    const sendMessage = vi.fn(async () => ({ event_id: '$sent' })); Object.assign(fixture.raw, { sendMessage });
+    emit = fixture.emit; late = 3;
+    const sent = fixture.operation.gateway!.sendDirectText({ roomId: '!r:test' as never, peerUserId: '@peer:test' as never, body: 'hello', transactionId: 'txn' as never });
+    if (outcome === 'refused') { await expect(sent).rejects.toThrow('unavailable'); expect(sendMessage).not.toHaveBeenCalled(); expect(created).not.toHaveBeenCalled(); return; }
+    await sent; expect(late).toBe(0); expect(created).toHaveBeenCalledOnce(); expect(sendMessage).toHaveBeenCalledOnce();
+  });
+  it('retries a message that was refused before transport once the person is trusted again', async () => {
+    let record: Record<string, unknown> | undefined; let generation = 0; let allowed = true; const trusted = fullTrust();
+    const store = { ...strictStore(), incrementSyncGeneration: async () => ({ profileId: session.profileId, syncGeneration: ++generation }), getTextOutboxRecord: async () => record,
+      createInitialTextOutboxRecord: async (value: object) => { allowed = false; return record = { ...value, baselineGeneration: generation, requiredGeneration: 0, generation: 1 }; },
+      markOutboxIndeterminate: async (_p: unknown, _t: string, expected: number) => record = { ...record, indeterminate: true, requiredGeneration: generation + 1, generation: expected + 1 },
+      consumeOutboxRetry: async (_p: unknown, _t: string, _h: string, expected: number) => record?.generation === expected && generation >= Number(record.requiredGeneration) ? { record: record = { ...record, indeterminate: false, retryConsumed: true, generation: expected + 1 } } : undefined,
+      recordOutboxAcceptance: async (_p: unknown, _t: string, expected: number, eventId: string) => ({ kind: 'updated' as const, record: record = { ...record, state: 'homeserver-accepted', eventId, generation: expected + 1 } }) };
+    const fixture = await startAdapterFixture({ postRoom: directRoom, ...trusted, download: async users => allowed ? trusted.download(users) : { ...await trusted.download(users), failures: { server: {} } }, store });
+    const sendMessage = vi.fn(async () => ({ event_id: '$sent' })); Object.assign(fixture.raw, { sendMessage });
+    const request = { roomId: '!r:test' as never, peerUserId: '@peer:test' as never, body: 'hello', transactionId: 'txn' as never };
+    await expect(fixture.operation.gateway!.sendDirectText(request)).rejects.toThrow('unavailable'); expect(sendMessage).not.toHaveBeenCalled();
+    allowed = true; const before = generation; fixture.emit('sync', 'SYNCING' as never); await vi.waitFor(() => expect(generation).toBe(before + 1));
+    await fixture.operation.gateway!.sendDirectText(request);
+    expect(sendMessage).toHaveBeenCalledExactlyOnceWith('!r:test', { msgtype: 'm.text', body: 'hello' }, 'txn');
+  });
   it('keeps a rejected raw send indeterminate until a later Syncing authorizes its one same-transaction retry', async () => {
     let record: Record<string, unknown> | undefined; let syncGeneration = 0;
     const hash = async (body: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))), byte => byte.toString(16).padStart(2, '0')).join('');

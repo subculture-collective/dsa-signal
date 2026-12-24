@@ -493,7 +493,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
     /** The last owned DTO is sufficient to revoke readiness without exposing SDK data. */
     const lastTrust = new Map<string, import('../contract').DirectTrustState>();
     const verificationListeners = new Map<string, { readonly identity: DirectConversationIdentity; readonly listeners: Set<VerificationListener> }>();
-    type Attempt = { readonly body: string; readonly bodyHash: string; readonly peer: string; readonly identity: DirectConversationIdentity; readonly timestamp: number; generation?: number; eventId?: string; localEvent?: MatrixEvent; indeterminate: boolean; synced: boolean };
+    type Attempt = { readonly body: string; readonly bodyHash: string; readonly peer: string; readonly identity: DirectConversationIdentity; readonly timestamp: number; generation?: number; eventId?: string; localEvent?: MatrixEvent; indeterminate: boolean; synced: boolean; /** Refused before transport, so there is no SDK copy to resend. */ unsent?: boolean };
     const attempts = new Map<string, Attempt>();
     const recoveredOutbox = new Map<string, Awaited<ReturnType<typeof dependencies.store.getTextOutboxRecord>>>();
     const MAX_ATTEMPTS = 256;
@@ -987,6 +987,21 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
     /** Confirming makes both sides publish signatures, so a proof can be overtaken
      * or read an older key list. Prove the newest view again for a while; a proof
      * is never reused across a change. */
+    /** The last proof before a send must hold for one unchanged epoch. Key events
+     * arrive in bursts, for example right after a verification, so an overtaken
+     * proof is repeated for a while. A refused proof or a changed room ends it. */
+    const settledSendProof = async (request: DirectConversationIdentity, room: Room): Promise<{ readonly conversation: DirectConversation; readonly epoch: number } | undefined> => {
+      const deadline = roomClock.now() + ROOM_STATE_STABILIZATION_TIMEOUT_MS;
+      for (;;) {
+        const started = epoch.value;
+        const conversation = await direct(room, request.peerUserId).catch(() => undefined);
+        const proof = await freshDirectTrust(request.roomId, request.peerUserId);
+        if (unavailableTransport() || request.roomEpoch !== lineEpoch(request.roomId) || !hasRequiredRoomState(room) || room.getMyMembership() !== 'join') return undefined;
+        if (epoch.value === started) return proof.allowed && proof.epoch === started && conversation?.membership === 'joined' && conversation.peerUserId === request.peerUserId && conversation.roomEpoch === request.roomEpoch ? { conversation, epoch: started } : undefined;
+        if (roomClock.now() >= deadline) return undefined;
+        await roomClock.sleep(TRUST_PROOF_POLL_MS);
+      }
+    };
     const provePeerTrust = async (active: ActiveSas): Promise<TrustSnapshot | undefined> => {
       const deadline = roomClock.now() + ROOM_STATE_STABILIZATION_TIMEOUT_MS;
       for (;;) {
@@ -1336,13 +1351,10 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         const bytes = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(request.body)));
         const bodyHash = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
         const room = raw.getRoom(request.roomId); if (!room) return unavailable();
-        let conversation: DirectConversation;
-        try { conversation = await direct(room, request.peerUserId); } catch { return unavailable(); }
-        const admissionEpoch = epoch.value;
-        const proof = await freshDirectTrust(request.roomId, request.peerUserId);
-        if (conversation.membership !== 'joined' || conversation.peerUserId !== request.peerUserId || conversation.roomEpoch !== request.roomEpoch || !proof.allowed || unavailableTransport() || epoch.value !== admissionEpoch || proof.epoch !== admissionEpoch) return unavailable();
+        const proof = await settledSendProof(request, room); if (!proof) return unavailable();
+        const conversation = proof.conversation; let admissionEpoch = proof.epoch;
         const existing = await dependencies.store.getTextOutboxRecord({ profileId: session.profileId }, request.transactionId);
-        if (stopped() || epoch.value !== admissionEpoch) return unavailable();
+        if (stopped()) return unavailable();
         const oldAttempt = attempts.get(request.transactionId); let generation: number; let retry = false; let retryEvent: MatrixEvent | undefined;
         if (existing) {
           if (existing.roomId !== request.roomId || existing.bodyHash !== bodyHash) return unavailable();
@@ -1358,10 +1370,10 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
           }
           // Re-prove before consuming the one retry.  Consumption is the final
           // durable await before the raw call below.
-          if (oldAttempt && !oldAttempt.localEvent) return unavailable();
+          if (oldAttempt && !oldAttempt.localEvent && !oldAttempt.unsent) return unavailable();
           if (!oldAttempt && !recoveredOutbox.has(request.transactionId)) return unavailable();
-          const secondProof = await freshDirectTrust(request.roomId, request.peerUserId);
-          if (stopped() || !secondProof.allowed || secondProof.epoch !== admissionEpoch || epoch.value !== admissionEpoch || !hasRequiredRoomState(room) || room.getMyMembership() !== 'join') return unavailable();
+          const secondProof = await settledSendProof(request, room); if (!secondProof) return unavailable();
+          admissionEpoch = secondProof.epoch;
           const authorized = await dependencies.store.consumeOutboxRetry({ profileId: session.profileId }, request.transactionId, bodyHash, existing.generation);
           if (!authorized) return unavailable(); generation = authorized.record.generation; retry = true;
           retryEvent = oldAttempt?.localEvent;
@@ -1379,10 +1391,9 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
             return unavailable();
           }
         } else {
-          if (stopped() || epoch.value !== admissionEpoch) return unavailable();
           const initial = { profileId: session.profileId, transactionId: request.transactionId, roomId: request.roomId, bodyHash, retryConsumed: false, state: 'local-pending' as const, indeterminate: false };
           const created = await dependencies.store.createInitialTextOutboxRecord(initial);
-          if (!created || stopped() || epoch.value !== admissionEpoch) {
+          if (!created || stopped()) {
             if (created) try { await enqueueTransaction(request.transactionId, async () => { await dependencies.store.markOutboxIndeterminate({ profileId: session.profileId }, request.transactionId, created.generation); }); } catch { poisonTransport(); }
             return unavailable();
           }
@@ -1400,12 +1411,13 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
           // Initial rows need a second proof after durable creation. Retries
           // already completed that proof before their consume CAS.
           if (!retry) {
-            const secondProof = await freshDirectTrust(request.roomId, request.peerUserId);
-            if (stopped() || !secondProof.allowed || secondProof.epoch !== admissionEpoch || epoch.value !== admissionEpoch || !hasRequiredRoomState(room) || room.getMyMembership() !== 'join') {
+            const secondProof = await settledSendProof(request, room);
+            if (secondProof) admissionEpoch = secondProof.epoch;
+            else {
               try {
                 let marked: TextOutboxRecord | undefined; if (!stopped()) await enqueueTransaction(request.transactionId, async () => { marked = await dependencies.store.markOutboxIndeterminate({ profileId: session.profileId }, request.transactionId, generation); });
                 if (!marked) throw new Error('outbox-mark-unavailable');
-                attempt.indeterminate = true;
+                attempt.indeterminate = true; attempt.unsent = true;
                 putTimeline(request.roomId, { identity: attempt.identity, localId: request.transactionId, peerUserId: request.peerUserId, timestamp: attempt.timestamp, direction: 'outgoing', transactionId: request.transactionId, delivery: 'local-pending', plaintext: request.body, indeterminate: true });
               } catch { poisonTransport(); }
               return unavailable();
