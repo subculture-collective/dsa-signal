@@ -93,7 +93,7 @@ async function productionTypeScriptFiles(directory: string): Promise<string[]> {
   const entries = await readdir(directory, { withFileTypes: true });
   return (await Promise.all(entries.map(async (entry) => entry.isDirectory() && entry.name !== 'dist' ? productionTypeScriptFiles(`${directory}/${entry.name}`) : entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts') ? [`${directory}/${entry.name}`] : []))).flat();
 }
-async function ready(): Promise<void> { for (let i = 0; i < 120; i += 1) { try { await pool.query('SELECT 1'); return; } catch { await new Promise((resolve) => setTimeout(resolve, 250)); } } throw new Error('PostgreSQL test container did not become ready'); }
+async function ready(): Promise<void> { for (let i = 0; i < 360; i += 1) { try { await pool.query('SELECT 1'); return; } catch { await new Promise((resolve) => setTimeout(resolve, 250)); } } throw new Error('PostgreSQL test container did not become ready'); }
 async function awaitEntitlementLockWait(pid: number): Promise<void> {
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
@@ -225,6 +225,7 @@ async function poolAt0009(database: string): Promise<Pool> {
 }
 
 describe('control-plane migration', () => {
+  // A busy CI host can take over 30 seconds to start PostgreSQL and over 10 to remove it.
   beforeAll(async () => {
     try {
       const image = await approvedPostgresImage();
@@ -247,8 +248,8 @@ describe('control-plane migration', () => {
       pool = new Pool({ connectionString: `postgresql://postgres:test@127.0.0.1:${postgresPort}/test_control_plane`, connectionTimeoutMillis: 1_000 });
       await ready(); await pool.query(`CREATE ROLE ${runtime} LOGIN PASSWORD 'runtime-test-only'; CREATE ROLE ${retention} LOGIN PASSWORD 'retention-test-only'; CREATE ROLE ${revocation} LOGIN PASSWORD 'revocation-test-only'`); await applyControlPlaneMigration(pool, runtime, retention, undefined, revocation, evidenceKeyIds);
     } catch (error) { await pool?.end().catch(() => undefined); await removeOwnedContainer(); throw error; }
-  }, 30_000);
-  afterAll(async () => { await pool?.end().catch(() => undefined); await removeOwnedContainer(); });
+  }, 120_000);
+  afterAll(async () => { await pool?.end().catch(() => undefined); await removeOwnedContainer(); }, 60_000);
   it('pins 0004 source to its immutable checksum rather than permitting an override', async () => {
     await expect(expectedControlPlaneMigrationChecksum('0004_mas_upstream_oidc')).resolves.toEqual(Buffer.from('bc44318b770e09f909243dd91732638a610f3fdf876e69b2b4f8f4a60d5bcc7a', 'hex'));
   });
