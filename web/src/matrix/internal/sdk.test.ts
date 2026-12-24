@@ -509,7 +509,9 @@ describe('Matrix SDK adapter', () => {
     return {
     getType: () => type === 'request' ? 'm.room.message' : `m.key.verification.${type}`,
     getContent: () => type === 'request' ? { msgtype: 'm.key.verification.request', to: recipient, from_device: device, methods: ['m.sas.v1'], body: `${sender} is requesting to verify your key, but your client does not support in-chat key verification. You will need to use legacy key verification to verify keys.` } : type === 'ready' ? { from_device: device, methods: ['m.sas.v1'], 'm.relates_to': { rel_type: 'm.reference', event_id: reference } } : { from_device: device, method: 'm.sas.v1', key_agreement_protocols: ['curve25519-hkdf-sha256'], hashes: ['sha256'], message_authentication_codes: ['hkdf-hmac-sha256.v2'], short_authentication_string: ['decimal', 'emoji'], 'm.relates_to': { rel_type: 'm.reference', event_id: reference } },
-    getSender: () => sender, getId: () => id, getTs: () => 0, getRoomId: () => '!r:test', getUnsigned: () => undefined,
+    getSender: () => sender, getId: () => id, getTs: () => 0, getRoomId: () => '!r:test',
+    // Synapse adds the reader's membership to every event (Matrix 1.11).
+    getUnsigned: () => ({ age: 100, membership: 'join' }),
     };
   };
   const sasStore = () => {

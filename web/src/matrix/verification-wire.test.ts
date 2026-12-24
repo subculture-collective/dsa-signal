@@ -14,6 +14,10 @@ describe('exact verification wire validator', () => {
     expect(validateVerificationEnvelope(related('m.key.verification.ready'), relationContext())?.kind).toBe('ready');
     expect(validateVerificationEnvelope(related('m.key.verification.start'), relationContext())?.kind).toBe('start');
   });
+  it("accepts the reader's own joined membership and no other unsigned membership", () => {
+    expect(validateVerificationEnvelope({ ...request(), unsigned: { age: 0, membership: 'join' } }, context)?.kind).toBe('request');
+    for (const membership of ['leave', 'invite', '', null, { membership: 'join' }]) invalid({ ...request(), unsigned: { age: 0, membership } });
+  });
   it('rejects every request envelope/content field mutation and unknown fields', () => {
     for (const mutate of [
       (e: VerificationEnvelope) => ({ ...e, type: 'wrong' }), (e: VerificationEnvelope) => ({ ...e, sender: '@wrong:test' }), (e: VerificationEnvelope) => ({ ...e, eventId: 'bad' }), (e: VerificationEnvelope) => ({ ...e, originServerTs: -1 }), (e: VerificationEnvelope) => ({ ...e, roomId: '!wrong:test' }), (e: VerificationEnvelope) => ({ ...e, unsigned: { nope: 1 } }), (e: VerificationEnvelope) => ({ ...e, extra: true }),

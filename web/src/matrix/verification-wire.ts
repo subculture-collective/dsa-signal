@@ -24,7 +24,8 @@ const exact = (value: unknown, expected: readonly string[]): boolean => Array.is
 const subset = (value: unknown, allowed: readonly string[]): boolean => Array.isArray(value) && value.length > 0 && value.every(item => typeof item === 'string' && allowed.includes(item)) && new Set(value).size === value.length;
 const fallback = (sender: string): string => `${sender} is requesting to verify your key, but your client does not support in-chat key verification. You will need to use legacy key verification to verify keys.`;
 const relation = (value: unknown, requestEventId: string): boolean => object(value) && exactKeys(value, ['rel_type', 'event_id']) && value.rel_type === 'm.reference' && value.event_id === requestEventId;
-const unsigned = (value: unknown): boolean => value === undefined || (object(value) && Object.keys(value).every(key => key === 'age' || key === 'transaction_id') && (value.age === undefined || timestamp(value.age)) && (value.transaction_id === undefined || (typeof value.transaction_id === 'string' && /^[A-Za-z0-9._~-]{1,128}$/.test(value.transaction_id))));
+/** `membership` is the reader's own, which servers add from Matrix 1.11 on. */
+const unsigned = (value: unknown): boolean => value === undefined || (object(value) && Object.keys(value).every(key => key === 'age' || key === 'transaction_id' || key === 'membership') && (value.membership === undefined || value.membership === 'join') && (value.age === undefined || timestamp(value.age)) && (value.transaction_id === undefined || (typeof value.transaction_id === 'string' && /^[A-Za-z0-9._~-]{1,128}$/.test(value.transaction_id))));
 
 /** Returns only copied, validated primitives; it never exposes an attacker object. */
 export const validateVerificationEnvelope = (input: VerificationEnvelope, context: VerificationWireContext): ValidatedVerificationEvent | undefined => {
