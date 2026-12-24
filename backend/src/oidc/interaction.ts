@@ -164,7 +164,13 @@ async function renderInteraction(options: InteractionOptions, request: IncomingM
         if (replaced.rowCount !== 1) throw new Error('consumed interaction');
       } finally { clearFingerprints(fingerprints); }
     });
-    response.writeHead(200, responseHeaders);
+    response.writeHead(200, {
+      ...responseHeaders,
+      // With no-referrer, the browser would send `Origin: null` with this page's form.
+      'referrer-policy': 'same-origin',
+      // Browsers apply form-action to the redirects after the POST, and those end at MAS.
+      'content-security-policy': responseHeaders['content-security-policy'].replace("form-action 'self'", `form-action 'self' ${new URL(options.redirectUri).origin}`),
+    });
     response.end(page(encoded));
   } finally {
     token.fill(0);
