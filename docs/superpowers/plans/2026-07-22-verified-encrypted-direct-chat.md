@@ -93,6 +93,13 @@ Send readiness additionally requires:
 Room state, membership, encryption, keys, devices, identity, trust, and SAS
 terminal events synchronously advance the room epoch and revoke send readiness.
 
+Changed on 2026-12-24: two counters replace the single one. All these events
+still advance the policy epoch and revoke send readiness, and a send still needs
+one unchanged policy epoch. The `roomEpoch` that names an open conversation
+advances only on that room's own state and membership events. Verifying a person
+causes several key and device events, and each one used to discard the open
+conversation, its messages and the text being typed.
+
 ## Cross-signing bootstrap
 
 The session store records one durable bootstrap disposition per exact

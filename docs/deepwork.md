@@ -118,3 +118,18 @@ authority. Focused adapter/coordinator/refresh tests (50), the full web suite
   recovery replacement, pre-binding wire cleanup, and a Started CAS whose fake
   mutation itself is deferred. Focused SDK (53), full web (181), lint/build,
   `make verify`, and `git diff --check` passed on 2026-07-22.
+
+Staging follow-up, 2026-12-24: the first run with two real members and a real
+Synapse found differences from the recorded test exchanges.
+
+- Synapse adds `unsigned.membership` to each event and leaves
+  `m.room.history_visibility` out of invitations unless
+  `room_prejoin_state.additional_event_types` lists it.
+- The accepting side sends `m.key.verification.ready`. The requesting side then
+  sends `start`, and the SDK reports the Started phase before that event has an
+  event ID.
+- The SDK reports Started again for every later step of the same comparison.
+- Both sides publish signatures after `done`, so trust can take a few seconds
+  and several key events to settle. The trust proof repeats for up to 12 seconds.
+- `roomEpoch` names a conversation and advances only on that room's events. The
+  policy epoch still advances on every key, device, trust and room event.

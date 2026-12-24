@@ -62,24 +62,9 @@ const validCrypto = (overrides: Record<string, unknown> = {}) => ({ getDeviceVer
 type AdapterFixture = Awaited<ReturnType<typeof startAdapterFixture>>;
 const startAdapterFixture = async (overrides: Partial<{ create: () => Promise<unknown>; join: () => Promise<unknown>; preRoom: unknown; postRoom: unknown; getRoom: (id: string) => unknown; devices: unknown; postStatus: () => Promise<unknown>; encryption: boolean; store: unknown; crypto: Record<string, unknown>; download: (users: string[]) => Promise<unknown>; timeline: unknown[]; sasScheduler: { setTimeout(callback: () => void, milliseconds: number): unknown; clearTimeout(handle: unknown): void } }> = {}) => {
   const listeners = new Map<string, Set<(...values: never[]) => void>>(); const on = (event: string, listener: (...values: never[]) => void): void => { const set = listeners.get(event) ?? new Set(); set.add(listener); listeners.set(event, set); };
-  let fixtureEpoch = 0; let terminalIngress = false;
-  const suppliedStore = (overrides.store ?? strictStore()) as Record<string, unknown>;
-  const advanceSasPhase = suppliedStore.advanceSasPhase as ((...values: never[]) => Promise<unknown>) | undefined;
-  // Mirror verificationChanged(): commands advance at ingress, while SDK and
-  // verifier terminal paths advance when their durable transition succeeds.
-  // This never changes an identity supplied explicitly by a race test.
-  const store = advanceSasPhase === undefined ? suppliedStore : new Proxy(suppliedStore, {
-    get(target, property, receiver) {
-      if (property !== 'advanceSasPhase') return Reflect.get(target, property, receiver);
-      return async (...values: never[]) => {
-        const current = Reflect.get(target, 'advanceSasPhase', receiver) as (...args: never[]) => Promise<unknown>;
-        const result = await current(...values);
-        if (result && ['done', 'failed', 'cancelled'].includes(values[2] as string) && !terminalIngress) fixtureEpoch += 1;
-        return result;
-      };
-    },
-  });
-  const emit = (event: string, ...values: never[]): void => { if (['room', 'member', 'trust', 'keys', 'devices'].includes(event)) fixtureEpoch += 1; for (const listener of listeners.get(event) ?? []) listener(...values); };
+  // Mirrors the line's own counter: only room and membership events move it.
+  let fixtureEpoch = 0; const store = (overrides.store ?? strictStore()) as Record<string, unknown>;
+  const emit = (event: string, ...values: never[]): void => { if (['room', 'member'].includes(event)) fixtureEpoch += 1; for (const listener of listeners.get(event) ?? []) listener(...values); };
   const exact = (membership = 'join', id = '!r:test', targets = [{ userId: '@me:test', membership: 'join' }]) => ({ roomId: id, getMyMembership: () => membership, currentState: { getStateEvents: (type: string) => events.filter(value => value.getType() === type) }, getEncryptionTargetMembers: async () => targets });
   const hasPreRoom = 'preRoom' in overrides; let preRoom: unknown = hasPreRoom ? overrides.preRoom : exact('invite'); let postRoom: unknown = 'postRoom' in overrides ? overrides.postRoom : exact(); let joined = false;
   const trusted = async () => ({ signedByOwner: true, crossSigningVerified: true, isVerified: () => true }); let booted = false; let postStatusChecks = 0;
@@ -101,8 +86,8 @@ const startAdapterFixture = async (overrides: Partial<{ create: () => Promise<un
     initiateSas: (request: Record<string, unknown>) => gateway.initiateSas({ roomEpoch: fixtureEpoch, ...request } as never),
     acceptSas: (request: Record<string, unknown>) => gateway.acceptSas({ roomEpoch: fixtureEpoch, ...request } as never),
     confirmSas: async (request: Record<string, unknown>) => await gateway.confirmSas({ roomEpoch: fixtureEpoch, ...request } as never),
-    mismatchSas: async (request: Record<string, unknown>) => { const captured = fixtureEpoch; terminalIngress = true; fixtureEpoch += 1; try { await gateway.mismatchSas({ roomEpoch: captured, ...request } as never); } finally { terminalIngress = false; } },
-    cancelSas: async (request: Record<string, unknown>) => { const captured = fixtureEpoch; terminalIngress = true; fixtureEpoch += 1; try { await gateway.cancelSas({ roomEpoch: captured, ...request } as never); } finally { terminalIngress = false; } },
+    mismatchSas: async (request: Record<string, unknown>) => await gateway.mismatchSas({ roomEpoch: fixtureEpoch, ...request } as never),
+    cancelSas: async (request: Record<string, unknown>) => await gateway.cancelSas({ roomEpoch: fixtureEpoch, ...request } as never),
   };
   type LegacyFixtureGateway = import('../contract').MatrixGateway & {
     subscribeTimeline(identity: string, listener: import('../contract').TimelineListener): () => void;
@@ -547,7 +532,7 @@ describe('Matrix SDK adapter', () => {
     await started;
   };
   const fullTrust = (peerCachedKeys = cachedDeviceKeys('PEER'), peerRawKeys = { 'ed25519:PEER': fingerprint, 'curve25519:PEER': fingerprint }) => ({ crypto: { getUserDeviceInfo: async () => new Map([[session.userId, new Map([[session.deviceId, currentDevice()]])], ['@peer:test', new Map([['PEER', { deviceId: 'PEER', keys: peerCachedKeys }]])]]) }, download: async (users: string[]) => users.length === 2 ? ({ failures: {}, device_keys: { [session.userId]: publishedResponse().device_keys[session.userId], '@peer:test': { PEER: { user_id: '@peer:test', device_id: 'PEER', algorithms: deviceAlgorithms, keys: peerRawKeys, signatures: {} } } } }) : publishedResponse() });
-  it('publishes a new frozen conversation and verification identity after trust epoch churn', async () => {
+  it('keeps a conversation and its verification through a trust change; a room change renews the one and ends the other', async () => {
     const store = sasStore(); const flow = sasRequest();
     const fixture = await startAdapterFixture({ store: { ...strictStore(), ...store }, postRoom: directRoom, ...fullTrust() });
     const conversations: import('../contract').DirectConversation[][] = [];
@@ -560,17 +545,19 @@ describe('Matrix SDK adapter', () => {
     await vi.waitFor(() => expect(firstStates.at(-1)).toMatchObject({ phase: 'requested', roomEpoch: 0 }));
     const frozenFirst = firstStates.at(-1)!;
 
+    const published = conversations.length;
     fixture.emit('trust');
+    await vi.waitFor(() => expect(conversations.length).toBeGreaterThan(published));
+    expect(conversations.at(-1)).toMatchObject([{ peerUserId: '@peer:test', roomEpoch: 0 }]);
+    expect(firstStates.at(-1)).toMatchObject({ phase: 'requested', roomEpoch: 0 });
+
+    fixture.emit('room');
     await vi.waitFor(() => expect(conversations.some(next => next.some(value => value.peerUserId === '@peer:test' && value.roomEpoch === 1))).toBe(true));
-    const secondIdentity = conversations.flat().find(value => value.peerUserId === '@peer:test' && value.roomEpoch === 1)!;
-    const secondStates: import('../contract').VerificationState[] = [];
-    fixture.operation.gateway!.subscribeVerification(secondIdentity, value => secondStates.push(value));
-    await vi.waitFor(() => expect(secondStates.at(-1)).toMatchObject({ phase: 'requested', roomEpoch: 1 }));
+    await vi.waitFor(() => expect(firstStates.at(-1)).toMatchObject({ phase: 'cancelled', roomEpoch: 0 }));
     expect(frozenFirst).toMatchObject({ phase: 'requested', roomEpoch: 0 });
     const before = [...store.calls];
     await expect(fixture.operation.gateway!.cancelSas(firstIdentity)).rejects.toThrow('unavailable');
     expect(store.calls).toEqual(before);
-    await fixture.operation.gateway!.cancelSas(secondIdentity);
   });
   it('suppresses an older deferred conversation projection after a newer epoch publishes', async () => {
     const encryption = vi.fn(async () => true);
@@ -579,7 +566,7 @@ describe('Matrix SDK adapter', () => {
     encryption.mockImplementationOnce(() => older.promise).mockImplementationOnce(() => newer.promise);
     const snapshots: import('../contract').DirectConversation[][] = [];
     fixture.operation.gateway!.subscribeDirectConversations(next => snapshots.push([...next]));
-    fixture.emit('trust');
+    fixture.emit('room');
     newer.resolve(true);
     await vi.waitFor(() => expect(snapshots.some(next => next.some(value => value.roomEpoch === 1))).toBe(true));
     const count = snapshots.length;
@@ -607,6 +594,20 @@ describe('Matrix SDK adapter', () => {
     expect(seen).toHaveLength(afterStop);
   });
 
+  it('delivers a message whose decryption was overtaken by a key change', async () => {
+    const decrypted = deferred<void>(); let clear = false;
+    const fixture = await startAdapterFixture({ postRoom: directRoom, store: { ...strictStore(), getSasOperation: async () => undefined } });
+    const raw = fixture.raw as unknown as { decryptEventIfNeeded: ReturnType<typeof vi.fn> };
+    raw.decryptEventIfNeeded = vi.fn(() => decrypted.promise);
+    const states: string[] = []; fixture.operation.gateway!.subscribeSecurityState(value => states.push(value));
+    const seen: unknown[][] = []; fixture.operation.gateway!.subscribeTimeline('!r:test' as never, messages => seen.push([...messages]));
+    fixture.emit('timeline', { getType: () => clear ? 'm.room.message' : 'm.room.encrypted', getWireType: () => 'm.room.encrypted', getContent: () => clear ? { msgtype: 'm.text', body: 'hello' } : {}, getSender: () => '@peer:test', getId: () => '$one', getRoomId: () => '!r:test', getTs: () => 1 } as never, directRoom as never);
+    await vi.waitFor(() => expect(raw.decryptEventIfNeeded).toHaveBeenCalled());
+    fixture.emit('keys'); fixture.emit('devices');
+    clear = true; decrypted.resolve();
+    await vi.waitFor(() => expect(seen.at(-1)).toMatchObject([{ direction: 'incoming', plaintext: 'hello', delivery: 'synced' }]));
+    expect(states).not.toContain('blocked');
+  });
   it('retries a recovered indeterminate row once with its original transaction after Syncing', async () => {
     const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('recover'))), byte => byte.toString(16).padStart(2, '0')).join('');
     let record: Record<string, unknown> = { profileId: session.profileId, transactionId: 'recover-txn', roomId: '!r:test', bodyHash: hash, state: 'local-pending', indeterminate: true, retryConsumed: false, baselineGeneration: 0, requiredGeneration: 1, generation: 2 };
@@ -1040,7 +1041,7 @@ describe('Matrix SDK adapter', () => {
     // authority; its old wire index cannot poison the replacement.
     fixture.emit('timeline', sasWire('request', '$request') as never); fixture.emit('verification', flow.request as never);
     await vi.waitFor(() => expect(store.calls).toContain('incoming:9'));
-    await fixture.operation.gateway!.cancelSas({ roomId: '!r:test' as never, peerUserId: '@peer:test' as never, roomEpoch: 1 });
+    await fixture.operation.gateway!.cancelSas({ roomId: '!r:test' as never, peerUserId: '@peer:test' as never, roomEpoch: 0 });
   });
 
   it('cancels and disposes an active SAS on room or membership drift', async () => {

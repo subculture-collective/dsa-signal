@@ -443,6 +443,12 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
     // wake-up edge; the handler below rechecks the room and every binding.
     let receiveVerification: (request: SdkVerificationRequest) => Promise<void> = async () => undefined;
     if (typeof CryptoEvent.VerificationRequestReceived === 'string') raw.on(CryptoEvent.VerificationRequestReceived, (request: SdkVerificationRequest) => { if (!unavailableTransport()) void receiveVerification(request).catch(() => undefined); });
+    /** `epoch` guards single operations: any key, device, trust or room event moves
+     * it, and an operation must prove its case again. A conversation is named by
+     * its own room only, so a key event does not discard an open conversation. */
+    let everyLine = 0; const lineChanges = new Map<string, number>();
+    const lineEpoch = (id: string): number => everyLine + (lineChanges.get(id) ?? 0);
+    const lineChanged = (event: MatrixEvent | undefined): void => { const id = event?.getRoomId?.(); if (id === undefined) everyLine += 1; else lineChanges.set(id, (lineChanges.get(id) ?? 0) + 1); };
     let bootstrapDisposition: 'published' | 'recovery-required' = 'recovery-required';
     const trustedDevice = async (): Promise<boolean> => { if (unavailableTransport()) return false; const status = await crypto().getDeviceVerificationStatus(session.userId, session.deviceId); return !unavailableTransport() && bootstrapDisposition === 'published' && status !== null && status.crossSigningVerified && status.isVerified(); };
     // Assigned after the SDK-free conversation projection is created.  The
@@ -453,7 +459,8 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
     const port: CryptoBootstrapPort = {
       installSyncListener: listener => { raw.on(ClientEvent.Sync, (current: SyncState, previous: SyncState | null, data) => { void previous; void data; if (unavailableTransport()) return; void reconcileSync(current).catch(() => undefined); try { listener(current as import('../../crypto/bootstrap-crypto').SyncState); } catch { /* subscriber */ } }); },
       installTerminalListener: listener => { raw.on(ClientEvent.Sync, (current: SyncState) => { if (current === SyncState.Stopped) listener(); }); raw.on(HttpApiEvent.SessionLoggedOut, listener); },
-      installRoomListener: listener => { raw.on(RoomStateEvent.Events, () => { if (unavailableTransport()) return; try { listener(); } catch { /* subscriber */ } void cancelCurrentSas(); publishConversations(); trustListeners.forEach((entry, key) => { revokeTrust(key); publishTrust(entry.identity); }); }); }, installMembershipListener: listener => { raw.on(RoomMemberEvent.Membership, () => { if (unavailableTransport()) return; try { listener(); } catch { /* subscriber */ } void cancelCurrentSas(); publishConversations(); trustListeners.forEach((entry, key) => { revokeTrust(key); publishTrust(entry.identity); }); }); },
+      installRoomListener: listener => { // A member event that changes no membership is only a new name or picture.
+        raw.on(RoomStateEvent.Events, (event?: MatrixEvent) => { if (unavailableTransport()) return; if (event?.getType?.() !== 'm.room.member') lineChanged(event); try { listener(); } catch { /* subscriber */ } void cancelCurrentSas(); publishConversations(); trustListeners.forEach((entry, key) => { revokeTrust(key); publishTrust(entry.identity); }); }); }, installMembershipListener: listener => { raw.on(RoomMemberEvent.Membership, (event?: MatrixEvent) => { if (unavailableTransport()) return; lineChanged(event); try { listener(); } catch { /* subscriber */ } void cancelCurrentSas(); publishConversations(); trustListeners.forEach((entry, key) => { revokeTrust(key); publishTrust(entry.identity); }); }); },
       // Key churn is expected while Rust SAS imports and signs keys.  It revokes
       // public readiness, but completion re-proves against the newest view.
       installCryptoListener: listener => { raw.on(CryptoEvent.KeysChanged, () => { if (unavailableTransport()) return; try { listener(); } catch { /* subscriber */ } markSasTrustChanged(); publishConversations(); trustListeners.forEach((entry, key) => { revokeTrust(key); publishTrust(entry.identity); }); publishVerification(); }); }, installTrustListener: listener => { raw.on(CryptoEvent.UserTrustStatusChanged, () => { if (unavailableTransport()) return; try { listener(); } catch { /* subscriber */ } markSasTrustChanged(); publishConversations(); trustListeners.forEach((entry, key) => { revokeTrust(key); publishTrust(entry.identity); }); publishVerification(); }); }, installDeviceListener: listener => { raw.on(CryptoEvent.DevicesUpdated, () => { if (unavailableTransport()) return; try { listener(); } catch { /* subscriber */ } markSasTrustChanged(); publishConversations(); trustListeners.forEach((entry, key) => { revokeTrust(key); publishTrust(entry.identity); }); publishVerification(); }); },
@@ -570,7 +577,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
     const txn = (event: MatrixEvent): string | undefined => { try { const id = event.getTxnId(); return typeof id === 'string' ? id : undefined; } catch { return undefined; } };
     const isDirectEvent = async (event: MatrixEvent, room: Room | undefined): Promise<DirectConversation | undefined> => {
       if (!room || event.getRoomId?.() !== room.roomId) return undefined;
-      try { return await direct(room, undefined); } catch { return undefined; }
+      return await currentLine(room.roomId, undefined);
     };
     const retainEvent = (event: MatrixEvent, value: { roomId: string; localId: string; identity: DirectConversationIdentity }): void => {
       if (eventMessages.size >= MAX_PRIVATE_EVENTS && !eventMessages.has(event)) {
@@ -628,7 +635,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
       else startDecrypt(event);
     });
     receiveDecrypted = (event, error) => enqueueTimeline(async () => {
-      const decryptEpoch = epoch.value; if (unavailableTransport()) return;
+      if (unavailableTransport()) return;
       const outgoing = outgoingDecryptCandidates.get(event);
       if (outgoing) {
         outgoingDecryptCandidates.delete(event);
@@ -636,7 +643,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         if (stopped()) return;
         const content = event.getContent();
         if (error || !durable || durable.roomId !== outgoing.roomId || event.getWireType?.() !== 'm.room.encrypted' || event.getType() !== 'm.room.message' || !object(content) || content.msgtype !== 'm.text' || !text(content.body) || Object.prototype.hasOwnProperty.call(content, 'm.relates_to') || await bodyDigest(content.body) !== durable.bodyHash) { poisonTransport(); return; }
-        if (stopped() || epoch.value !== decryptEpoch) return;
+        if (stopped()) return;
         await enqueueTransaction(outgoing.transactionId, async () => {
           const outcome = await dependencies.store.reconcileOutboxRemoteEcho({ profileId: session.profileId }, outgoing.transactionId, outgoing.eventId);
           if (unavailableTransport() || (outcome.kind !== 'updated' && outcome.kind !== 'unchanged')) { poisonTransport(); return; }
@@ -662,10 +669,9 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
       const stillDecrypting = current?.direction === 'incoming' && current.delivery === 'decrypting' && current.eventId === id;
       const terminalize = (): void => { const existing = messages.get(indexed.roomId)?.get(indexed.localId); if (existing?.direction === 'incoming' && existing.delivery === 'decrypting') putTimeline(indexed.roomId, { identity: existing.identity, localId: indexed.localId, peerUserId: existing.peerUserId, timestamp: existing.timestamp, direction: 'incoming', delivery: 'decryption-failed', eventId: existing.eventId }); };
       if (!sender || !stillDecrypting) return;
-      const room = raw.getRoom(indexed.roomId); let conversation: DirectConversation | undefined;
-      try { if (room) conversation = await direct(room, undefined); } catch { terminalize(); poisonTransport(); return; }
+      const conversation = await currentLine(indexed.roomId, indexed.identity.peerUserId);
       if (stopped()) return;
-      if (epoch.value !== decryptEpoch || !conversation || conversation.membership !== 'joined' || conversation.peerUserId !== sender || event.getWireType?.() !== 'm.room.encrypted') { terminalize(); poisonTransport(); return; }
+      if (!conversation || conversation.membership !== 'joined' || conversation.peerUserId !== sender || event.getWireType?.() !== 'm.room.encrypted') { terminalize(); poisonTransport(); return; }
       const update = (plaintext: string | undefined): void => { const existing = messages.get(indexed.roomId)?.get(indexed.localId); if (!existing || existing.direction !== 'incoming') return; const reduced = reduceIncoming({ eventId: existing.eventId, delivery: existing.delivery === 'decrypting' ? 'decrypting' : existing.delivery === 'synced' ? 'synced' : 'decryption-failed', ...(existing.delivery === 'synced' ? { plaintext: existing.plaintext } : {}) } as never, { eventId: id, plaintext }); if (reduced.delivery === 'synced') putTimeline(indexed.roomId, { identity: existing.identity, localId: indexed.localId, peerUserId: userId(sender), timestamp: event.getTs?.() ?? 0, direction: 'incoming', delivery: 'synced', eventId: id as import('../contract').MatrixEventId, plaintext: reduced.plaintext }); else if (reduced.delivery === 'decryption-failed') putTimeline(indexed.roomId, { identity: existing.identity, localId: indexed.localId, peerUserId: userId(sender), timestamp: event.getTs?.() ?? 0, direction: 'incoming', delivery: 'decryption-failed', eventId: id as import('../contract').MatrixEventId }); };
       if (error) { update(undefined); poisonTransport(); return; }
       const content = event.getContent();
@@ -694,7 +700,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
       const safePeer: string = inferredPeer ?? unavailable();
       const bothJoined = active.every(member => member.membership === 'join');
       rememberTrackedDirectRoom(room.roomId); trackedDirectPeers.set(room.roomId, safePeer);
-      return Object.freeze({ roomId: roomId(room.roomId), peerUserId: userId(safePeer), membership: bothJoined ? 'joined' : 'verification-only', roomEpoch: projectionEpoch });
+      return Object.freeze({ roomId: roomId(room.roomId), peerUserId: userId(safePeer), membership: bothJoined ? 'joined' : 'verification-only', roomEpoch: lineEpoch(room.roomId) });
     };
     type SasDisplay = Readonly<{ emojis: readonly Readonly<{ emoji: string; label: string }>[]; decimals: readonly number[] }>;
     type ActiveSas = { operation: SasOperation; request: VerificationWireRequest; verifier?: Verifier; callbacks?: ShowSasCallbacks; pendingCallbacks?: ShowSasCallbacks; sas?: SasDisplay; timer?: unknown; consumed: boolean; publicationRoomEpoch: number; trustRevision: number; localStartRequested: boolean; startFlight?: Promise<void>; identity: symbol; verifierResolved: boolean; verifierStarted: boolean; requestDone: boolean; confirmFulfilled: boolean; terminalRequested: boolean; queue: Promise<void>; completion: Promise<void>; resolveCompletion: () => void; rejectCompletion: () => void; completionSettled: boolean; completionFlight?: Promise<void>; terminalFlight?: Promise<void> };
@@ -756,7 +762,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
       // A flow may never be confirmed; retain a handled branch while still
       // exposing the original promise to confirmSas.
       void completion.catch(() => undefined);
-      return { operation, request, consumed: false, publicationRoomEpoch: epoch.value, trustRevision: 0, localStartRequested: false, identity: Symbol('sas'), verifierResolved: false, verifierStarted: false, requestDone: false, confirmFulfilled: false, terminalRequested: false, queue: Promise.resolve(), completion, resolveCompletion, rejectCompletion, completionSettled: false };
+      return { operation, request, consumed: false, publicationRoomEpoch: lineEpoch(operation.roomId), trustRevision: 0, localStartRequested: false, identity: Symbol('sas'), verifierResolved: false, verifierStarted: false, requestDone: false, confirmFulfilled: false, terminalRequested: false, queue: Promise.resolve(), completion, resolveCompletion, rejectCompletion, completionSettled: false };
     };
     /** The sole serialization gate for all SDK callbacks and terminal commands. */
     const queueSas = <T>(active: ActiveSas | undefined, work: () => Promise<T>, terminalWork = false): Promise<T | undefined> => {
@@ -781,7 +787,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         });
       }, () => { void queueSas(active, async () => { if (activeSas === active && !active.terminalRequested) await failSas(active); }); }).then(() => undefined);
     };
-    const markSasTrustChanged = (): void => { const active = activeSas; if (active) { active.publicationRoomEpoch = epoch.value; active.trustRevision += 1; } };
+    const markSasTrustChanged = (): void => { const active = activeSas; if (active) active.trustRevision += 1; };
     const settleSasCompletion = (active: ActiveSas, success: boolean): void => {
       if (active.completionSettled) return;
       active.completionSettled = true;
@@ -817,21 +823,21 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         for (const listener of subscribers) { try { listener(dto); } catch { /* subscriber */ } }
       }
     };
-    /** A key or device event can overtake this check, which then runs again. */
-    const safeRoom = async (id: string, peer: string): Promise<boolean> => {
+    /** The line as it is now. A key or device event can overtake this check, which then runs again. */
+    const currentLine = async (id: string, peer: string | undefined): Promise<DirectConversation | undefined> => {
       for (let attempt = 0; attempt !== 5; attempt += 1) {
-        const candidate = raw.getRoom(id); const started = epoch.value;
-        if (!candidate) return false;
-        try { const conversation = await direct(candidate, peer); if (conversation.roomEpoch === epoch.value) return conversation.membership === 'joined'; } catch { if (epoch.value === started) return false; }
+        const room = raw.getRoom(id); const started = epoch.value;
+        if (!room) return undefined;
+        try { const conversation = await direct(room, peer); if (epoch.value === started) return conversation; } catch { if (epoch.value === started) return undefined; }
       }
-      return false;
+      return undefined;
     };
-    /** Commands and subscriptions use the caller's captured admission epoch. */
+    const safeRoom = async (id: string, peer: string): Promise<boolean> => (await currentLine(id, peer))?.membership === 'joined';
+    /** Commands and subscriptions use the caller's captured line. */
     const exactCurrentIdentity = async (identity: DirectConversationIdentity): Promise<boolean> => {
-      if (identity.roomEpoch !== epoch.value) return false;
-      const room = raw.getRoom(identity.roomId);
-      if (!room) return false;
-      try { return sameIdentity(await direct(room, identity.peerUserId), identity) && identity.roomEpoch === epoch.value; } catch { return false; }
+      if (identity.roomEpoch !== lineEpoch(identity.roomId)) return false;
+      const conversation = await currentLine(identity.roomId, identity.peerUserId);
+      return conversation !== undefined && sameIdentity(conversation, identity) && identity.roomEpoch === lineEpoch(identity.roomId);
     };
     /** Completion requires a new authoritative key response, never just Rust's
      * cache.  Bind both device fingerprints to the same cached Device object. */
@@ -867,7 +873,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         if (unavailableTransport() || epoch.value !== proofEpoch || (requiredPeerDeviceId !== undefined && !authoritative.get(peer)?.some(device => device.deviceId === requiredPeerDeviceId))) return { allowed: false, epoch: proofEpoch };
         const allowed = assessDirectSendReadiness({ currentState: state(room), rustCryptoPersistent: encrypted, encryptionTargetMembers: targets.map(member => ({ userId: member.userId, membership: member.membership })) as never, devicesByUser: trust, selfUserId: session.userId, peerUserId: peer, activeMembers: activeMembers(room) as never, ownCurrentDeviceReady: own?.signedByOwner === true && own.crossSigningVerified && own.isVerified(), identities, keysQueryFailures: [], authoritativeDevicesByUser: authoritative, rustDevicesByUser: rust }).allowed;
         const project = (value: string): import('../contract').UserTrustState => Object.freeze({ userId: userId(value), identityKnown: identities.get(value)?.known === true, crossSigningVerified: identities.get(value)?.crossSigningVerified === true, awaitingApproval: identities.get(value)?.awaitingApproval === true, devices: Object.freeze((rust.get(value) ?? []).map(device => { const trusted = trust.get(value)?.devices.find(candidate => candidate.deviceId === device.deviceId); return Object.freeze({ deviceId: device.deviceId as import('../contract').MatrixDeviceId, known: trusted?.known === true, ownerSigned: trusted?.signed === true, verified: trusted?.verified === true, ed25519Fingerprint: device.ed25519Fingerprint, curve25519Fingerprint: device.curve25519Fingerprint }); })) });
-        return { allowed, epoch: proofEpoch, state: Object.freeze({ roomId: roomId(id), peerUserId: userId(peer), peer: project(peer), self: project(session.userId), sendReady: allowed, roomEpoch: proofEpoch }) };
+        return { allowed, epoch: proofEpoch, state: Object.freeze({ roomId: roomId(id), peerUserId: userId(peer), peer: project(peer), self: project(session.userId), sendReady: allowed, roomEpoch: lineEpoch(id) }) };
       } catch { return { allowed: false, epoch: proofEpoch }; }
     };
     const freshPeerTrust = async (active: ActiveSas): Promise<boolean> => (await freshDirectTrust(active.operation.roomId, active.operation.peerUserId, active.operation.peerDeviceId)).allowed;
@@ -880,7 +886,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
       if (active.timer !== undefined) sasScheduler.clearTimeout(active.timer);
       active.callbacks = undefined; active.pendingCallbacks = undefined; active.sas = undefined;
       if (!stopped()) for (const { identity, listeners: subscribers } of verificationListeners.values()) { if (identity.roomId !== terminal.roomId || identity.peerUserId !== terminal.peerUserId || identity.roomEpoch !== active.publicationRoomEpoch) continue; for (const listener of subscribers) { try { listener(Object.freeze({ roomId: roomId(terminal.roomId), peerUserId: userId(terminal.peerUserId), roomEpoch: active.publicationRoomEpoch, direction: terminal.direction, phase } as import('../contract').VerificationState)); } catch { /* subscriber */ } } }
-      publishConversations();
+      publishConversations(); trustListeners.forEach(entry => publishTrust(entry.identity));
     };
     const clearStaleSasAfterFailedTerminalCas = async (active: ActiveSas): Promise<void> => {
       const current = await dependencies.store.getSasOperation({ profileId: session.profileId });
@@ -1021,7 +1027,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
           // operations must use a newly captured identity.
           epoch.verificationChanged();
           clearDisposedSas(active, done, 'done'); settleSasCompletion(active, true);
-          transition('ready'); publishConversations(); trustListeners.forEach(entry => publishTrust(entry.identity));
+          transition('ready');
         } catch { requestSasTerminal(active); void finishSas('failed', true, active); }
       })();
       return active.completionFlight;
@@ -1295,7 +1301,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
       sendDirectText: request => own(async () => {
         // Reject a stale identity before reserving an outbox slot or touching
         // durable/SDK state.  Later proofs bind the room and peer as well.
-        if (request.roomEpoch !== epoch.value) return unavailable();
+        if (request.roomEpoch !== lineEpoch(request.roomId)) return unavailable();
         // Reserve before this invocation can yield. Existing retries do not need
         // a slot; unknown transactions reserve conservatively until the store
         // proves otherwise.
@@ -1519,7 +1525,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         active.consumed = true;
         // Confirmation is intentionally unavailable until a start event has
         // been durably bound; this prevents callback-only completion.
-        if (active.operation.phase !== 'sas-shown' || !active.callbacks || active.publicationRoomEpoch !== epoch.value || !await exactCurrentIdentity(request) || unavailableTransport() || active.terminalRequested || activeSas !== active) { void failSas(active); return unavailable(); }
+        if (active.operation.phase !== 'sas-shown' || !active.callbacks || active.publicationRoomEpoch !== lineEpoch(request.roomId) || !await exactCurrentIdentity(request) || unavailableTransport() || active.terminalRequested || activeSas !== active) { void failSas(active); return unavailable(); }
         const callback = active.callbacks.confirm.bind(active.callbacks);
         try {
           const confirming = await dependencies.store.advanceSasPhase({ profileId: session.profileId }, active.operation.generation, 'confirming');
@@ -1537,8 +1543,8 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         // wait only after releasing this command's queue turn.
         try { await active.completion; } catch { await failSas(active); return unavailable(); }
       },
-      mismatchSas: async request => { if (unavailableTransport()) return unavailable(); const active = activeSas; if (!active || request.roomEpoch !== epoch.value || active.publicationRoomEpoch !== request.roomEpoch || active.consumed || !active.callbacks || active.operation.roomId !== request.roomId || active.operation.peerUserId !== request.peerUserId) return unavailable(); const mismatch = active.callbacks.mismatch.bind(active.callbacks); requestSasTerminal(active); active.consumed = true; bestEffortSasEffect(mismatch); await cancelledSas(active); },
-      cancelSas: async request => { if (unavailableTransport()) return unavailable(); const active = activeSas; if (!active || request.roomEpoch !== epoch.value || active.publicationRoomEpoch !== request.roomEpoch || active.consumed || active.operation.roomId !== request.roomId || active.operation.peerUserId !== request.peerUserId) return unavailable(); const cancel = active.callbacks?.cancel.bind(active.callbacks); requestSasTerminal(active); active.consumed = true; if (cancel) bestEffortSasEffect(cancel); bestEffortSasEffect(() => active.request.cancel()); await cancelledSas(active); },
+      mismatchSas: async request => { if (unavailableTransport()) return unavailable(); const active = activeSas; if (!active || request.roomEpoch !== lineEpoch(request.roomId) || active.publicationRoomEpoch !== request.roomEpoch || active.consumed || !active.callbacks || active.operation.roomId !== request.roomId || active.operation.peerUserId !== request.peerUserId) return unavailable(); const mismatch = active.callbacks.mismatch.bind(active.callbacks); requestSasTerminal(active); active.consumed = true; bestEffortSasEffect(mismatch); await cancelledSas(active); },
+      cancelSas: async request => { if (unavailableTransport()) return unavailable(); const active = activeSas; if (!active || request.roomEpoch !== lineEpoch(request.roomId) || active.publicationRoomEpoch !== request.roomEpoch || active.consumed || active.operation.roomId !== request.roomId || active.operation.peerUserId !== request.peerUserId) return unavailable(); const cancel = active.callbacks?.cancel.bind(active.callbacks); requestSasTerminal(active); active.consumed = true; if (cancel) bestEffortSasEffect(cancel); bestEffortSasEffect(() => active.request.cancel()); await cancelledSas(active); },
     };
     return { ...operation, readiness, gateway };
   } };
