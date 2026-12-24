@@ -57,7 +57,8 @@ services:
       MATRIX_HOST: ${MATRIX_HOST:?}
       TRUSTED_PROXY: ${TRUSTED_PROXY:?}
     ports: !override ["${PUBLISH_ADDRESS:?}:${WEB_PORT:?}:8080"]
-    volumes: !override [./Caddyfile:/etc/caddy/Caddyfile:ro, caddy-data:/data, caddy-config:/config]
+    # Paths start at deploy/local, the folder of the first Compose file.
+    volumes: !override [../staging/Caddyfile:/etc/caddy/Caddyfile:ro, caddy-data:/data, caddy-config:/config]
     # MAS reads the chat server's OIDC metadata through this name, without leaving the host.
     networks: { matrix-internal: { aliases: ["${CHAT_HOST:?}"] } }
     healthcheck: { test: [CMD-SHELL, 'test -r /data/caddy/pki/authorities/local/root.crt && test "$$(wget -q --header "Host: $$CHAT_HOST" -O - http://127.0.0.1:8080/_gateway/health)" = ok'] }
