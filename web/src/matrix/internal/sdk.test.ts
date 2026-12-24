@@ -473,6 +473,23 @@ describe('Matrix SDK adapter', () => {
   it('create and join success return branded room identifiers only after exact policy', async () => {
     const create = await startAdapterFixture(); await expect(create.operation.gateway!.createEncryptedRoom({ name: 'x', invitees: ['@you:test'] as never[] })).resolves.toBe('!r:test'); const join = await startAdapterFixture({ preRoom: room('invite') }); await expect(join.operation.gateway!.joinEncryptedRoom({ roomId: '!r:test' as never })).resolves.toBe('!r:test');
   });
+  it('joins a direct room with a peer whose devices are not verified yet', async () => {
+    const pair = [{ userId: '@me:test', membership: 'join' }, { userId: '@peer:test', membership: 'join' }]; const directRoom = { ...room('join', pair), getMembers: () => pair };
+    const devices = new Map([['@me:test', new Map([['d', { deviceId: session.deviceId }]])], ['@peer:test', new Map([['p', { deviceId: 'PEER' }]])]]);
+    const fixture = await startAdapterFixture({ preRoom: room('invite'), postRoom: directRoom, devices, crypto: { getDeviceVerificationStatus: async (user: string) => ({ signedByOwner: true, crossSigningVerified: user === '@me:test', isVerified: () => user === '@me:test' }) } });
+    await expect(fixture.operation.gateway!.joinDirectConversation({ roomId: '!r:test' as never })).resolves.toMatchObject({ membership: 'joined', peerUserId: '@peer:test' });
+  });
+  it('opens a direct room although its own first events overtake the check', async () => {
+    const pair = [{ userId: '@me:test', membership: 'join' }, { userId: '@peer:test', membership: 'join' }]; const directRoom = { ...room('join', pair), getMembers: () => pair };
+    for (const action of ['create', 'join'] as const) {
+      let late = 2; const fixtureEmit: { current?: AdapterFixture['emit'] } = {}; const security: string[] = [];
+      const fixture = await startAdapterFixture({ ...(action === 'join' ? { preRoom: room('invite') } : {}), postRoom: directRoom, crypto: { isEncryptionEnabledInRoom: async () => { if (fixtureEmit.current && late > 0) { late -= 1; fixtureEmit.current('room'); } return true; } } });
+      fixtureEmit.current = fixture.emit; fixture.operation.gateway!.subscribeSecurityState(state => security.push(state));
+      const opened = action === 'create' ? fixture.operation.gateway!.createDirectConversation({ peerUserId: '@peer:test' as never }) : fixture.operation.gateway!.joinDirectConversation({ roomId: '!r:test' as never });
+      await expect(opened, action).resolves.toMatchObject({ peerUserId: '@peer:test' }); expect(late).toBe(0);
+      await vi.waitFor(() => expect(security.at(-1)).toBe('ready'));
+    }
+  });
   it('admits a direct room only with the exact active self/peer pair', async () => {
     const members = [{ userId: '@me:test', membership: 'join' }, { userId: '@peer:test', membership: 'invite' }];
     const directRoom = { ...room('join', [{ userId: '@me:test', membership: 'join' }, { userId: '@peer:test', membership: 'join' }]), getMembers: () => members };
@@ -761,7 +778,7 @@ describe('Matrix SDK adapter', () => {
     for (const mismatch of [false, true]) {
       const { store, flow, fixture } = await incomingShown(); const first = deferred<unknown>(); const trust = fullTrust(); const query = vi.fn(async () => query.mock.calls.length === 1 ? await first.promise : mismatch ? (() => { const response = trust.download([session.userId, '@peer:test']) as Promise<{ device_keys: Record<string, Record<string, { keys: Record<string, string> }>> }>; return response.then(value => { value.device_keys['@peer:test']!.PEER!.keys['ed25519:PEER'] = 'wrong'; return value; }); })() : await trust.download([session.userId, '@peer:test'])); fixture.raw.downloadKeysForUsers = query;
       const security: string[] = []; fixture.operation.gateway!.subscribeSecurityState(value => security.push(value)); const confirming = fixture.operation.gateway!.confirmSas({ roomId: '!r:test' as never, peerUserId: '@peer:test' as never }); await vi.waitFor(() => expect(flow.verifier.verify).toHaveBeenCalledOnce()); flow.change(6); flow.verification.resolve(); await vi.waitFor(() => expect(query).toHaveBeenCalledOnce()); fixture.emit('trust'); first.resolve(await trust.download([session.userId, '@peer:test']));
-      if (mismatch) { await expect(confirming).rejects.toThrow('unavailable'); expect(security.at(-1)).not.toBe('ready'); expect(store.calls).not.toContain('phase:7:done'); } else { await expect(confirming).resolves.toBeUndefined(); expect(query.mock.calls.length).toBeGreaterThanOrEqual(3); expect(security.at(-1)).toBe('ready'); }
+      if (mismatch) { await expect(confirming).rejects.toThrow('unavailable'); const sendReady: boolean[] = []; fixture.operation.gateway!.subscribeDirectTrust({ roomId: '!r:test' as never, peerUserId: '@peer:test' as never, roomEpoch: fixture.roomEpoch }, value => sendReady.push(value.sendReady)); await vi.waitFor(() => expect(sendReady.length).toBeGreaterThan(0)); expect(sendReady).not.toContain(true); expect(store.calls).not.toContain('phase:7:done'); } else { await expect(confirming).resolves.toBeUndefined(); expect(query.mock.calls.length).toBeGreaterThanOrEqual(3); expect(security.at(-1)).toBe('ready'); }
     }
   });
   it('verifier Cancel during the first proof synchronously revokes completion but waits for proof ownership', async () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { beginCryptoBootstrap, bootstrapCrypto, type CryptoBootstrapPort, type SyncState } from './bootstrap-crypto';
+import { EncryptionPolicyEpoch } from '../matrix/encryption-policy';
 
 const flush = async (): Promise<void> => { for (let i = 0; i < 12; i += 1) await Promise.resolve(); };
 
@@ -7,9 +8,10 @@ function portFixture() {
   const calls: string[] = [];
   let sync: ((state: SyncState) => void) | undefined;
   let terminal: (() => void) | undefined;
+  let room: (() => void) | undefined;
   const port: CryptoBootstrapPort = {
     installSyncListener: (listener) => { calls.push('sync-listener'); sync = listener; },
-    installRoomListener: () => { calls.push('room-listener'); },
+    installRoomListener: (listener) => { calls.push('room-listener'); room = listener; },
     installMembershipListener: () => { calls.push('membership-listener'); },
     installCryptoListener: () => { calls.push('crypto-listener'); },
     installTrustListener: () => { calls.push('trust-listener'); },
@@ -21,7 +23,7 @@ function portFixture() {
     startClient: () => { calls.push('start'); },
     stopClient: async () => { calls.push('stop'); },
   };
-  return { calls, port, emit: (state: SyncState) => sync?.(state), terminal: () => terminal?.() };
+  return { calls, port, emit: (state: SyncState) => sync?.(state), terminal: () => terminal?.(), room: () => room?.() };
 }
 
 const options = (policy: 'ready' | 'unverified' | 'blocked' = 'ready') => ({
@@ -69,6 +71,44 @@ describe('bootstrapCrypto', () => {
     const states: string[] = []; const ready = portFixture(); const running = bootstrapCrypto(ready.port, { ...options(), onStateChange: (s) => states.push(s) });
     await flush(); ready.emit('PREPARED'); await running; ready.emit('STOPPED'); await flush();
     expect(states).toContain('ready'); expect(states).toContain('stopped'); expect(ready.calls.slice(-1)).toEqual(['stop']);
+  });
+  it('proves readiness again after an event, and only for a device that is still trusted', async () => {
+    let policy: 'ready' | 'unverified' = 'ready'; const states: string[] = []; const fixture = portFixture();
+    const boot = bootstrapCrypto(fixture.port, { ...options(), evaluatePostSyncPolicy: async () => policy, onStateChange: state => states.push(state) });
+    await flush(); fixture.emit('PREPARED'); await boot; states.length = 0;
+    fixture.room(); expect(states).toEqual(['unverified']); await flush(); expect(states).toEqual(['unverified', 'ready']);
+    policy = 'unverified'; fixture.room(); await flush(); expect(states.at(-1)).toBe('unverified');
+    policy = 'ready'; fixture.room(); await flush(); expect(states.at(-1)).toBe('ready');
+  });
+  it('drops a proof that an event overtook and proves the newest view', async () => {
+    vi.useFakeTimers(); const proofs: ((policy: 'ready' | 'unverified') => void)[] = []; const states: string[] = []; const fixture = portFixture();
+    const boot = bootstrapCrypto(fixture.port, { ...options(), evaluatePostSyncPolicy: () => new Promise(done => { proofs.push(done); }), onStateChange: state => states.push(state) });
+    await flush(); fixture.emit('PREPARED'); await flush(); proofs[0]('ready'); await boot; states.length = 0;
+    fixture.room(); fixture.room(); await flush(); expect(proofs).toHaveLength(2);
+    fixture.room(); proofs[1]('ready'); await flush(); expect(states).not.toContain('ready');
+    await vi.advanceTimersByTimeAsync(100); expect(proofs).toHaveLength(3);
+    proofs[2]('ready'); await flush(); expect(states.at(-1)).toBe('ready'); await vi.advanceTimersByTimeAsync(1000); expect(proofs).toHaveLength(3); vi.useRealTimers();
+  });
+  it('pauses between proofs that each cause another event, and stops them with the client', async () => {
+    vi.useFakeTimers(); const fixture = portFixture(); const evaluate = vi.fn(async () => { fixture.room(); return 'ready' as const; });
+    const boot = bootstrapCrypto(fixture.port, { ...options(), evaluatePostSyncPolicy: evaluate });
+    await flush(); fixture.emit('PREPARED'); const running = await boot; evaluate.mockClear(); fixture.room();
+    await vi.advanceTimersByTimeAsync(1000); expect(evaluate.mock.calls.length).toBeLessThanOrEqual(11);
+    await running.stop(); evaluate.mockClear(); await vi.advanceTimersByTimeAsync(1000); expect(evaluate).not.toHaveBeenCalled(); vi.useRealTimers();
+  });
+  it('recovers when an event overtakes the first proof', async () => {
+    const proofs: ((policy: 'ready') => void)[] = []; const states: string[] = []; const fixture = portFixture(); const policyEpoch = new EncryptionPolicyEpoch();
+    const boot = bootstrapCrypto(fixture.port, { ...options(), policyEpoch, evaluatePostSyncPolicy: () => new Promise(done => { proofs.push(done); }), onStateChange: state => states.push(state) });
+    await flush(); fixture.emit('PREPARED'); await flush(); fixture.room(); proofs[0]('ready'); expect((await boot).state).toBe('unverified');
+    await flush(); proofs[1]('ready'); await flush(); expect(states.at(-1)).toBe('ready');
+  });
+  it('stays unverified when a later proof fails, and never proves again after stop', async () => {
+    let fail = false; const evaluate = vi.fn(async () => { if (fail) throw new Error('private'); return 'ready' as const; }); const states: string[] = []; const fixture = portFixture();
+    const boot = bootstrapCrypto(fixture.port, { ...options(), evaluatePostSyncPolicy: evaluate, onStateChange: state => states.push(state) });
+    await flush(); fixture.emit('PREPARED'); const running = await boot;
+    fail = true; fixture.room(); await flush(); expect(states.at(-1)).toBe('unverified');
+    fail = false; fixture.room(); await flush(); expect(states.at(-1)).toBe('ready');
+    await running.stop(); evaluate.mockClear(); fixture.room(); await flush(); expect(evaluate).not.toHaveBeenCalled(); expect(states.at(-1)).toBe('stopped');
   });
   it('rejects readiness promptly but waits to stop during deferred policy evaluation', async () => {
     let resolve!: () => void; const policy = new Promise<'ready'>(done => { resolve = () => done('ready'); }); const fixture = portFixture();

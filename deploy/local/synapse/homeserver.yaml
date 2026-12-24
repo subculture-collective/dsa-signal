@@ -32,6 +32,10 @@ allow_profile_lookup_over_federation: false
 allow_device_name_lookup_over_federation: false
 trusted_key_servers: []
 encryption_enabled_by_default_for_room_type: invite
+# Chat checks the history setting before it accepts an invitation, and Synapse
+# does not send it with invitations by default.
+room_prejoin_state:
+  additional_event_types: [m.room.history_visibility]
 room_list_publication_rules: []
 database:
   name: psycopg2

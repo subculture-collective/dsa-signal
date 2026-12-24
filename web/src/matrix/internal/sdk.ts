@@ -5,7 +5,7 @@ import { matchesSasWireContext, type CrossSigningBootstrapBinding, type IndexedD
 import type { ClientBootstrapOperation, ClientBootstrapPort } from '../create-client';
 import { beginCryptoBootstrap, type CryptoBootstrapPort } from '../../crypto/bootstrap-crypto';
 import { assessDirectSendReadiness, assessPostAdmission, assessPreJoinAdmission, buildEncryptedRoomCreateRequest, EncryptionPolicyEpoch, INVITE_JOIN_RULE, JOINED_HISTORY_VISIBILITY, MEGOLM_V1_AES_SHA2, type AuthoritativeDeviceKey, type DeviceEnumeration, type RoomStateEvent as PolicyRoomStateEvent } from '../encryption-policy';
-import type { DirectConversation, DirectConversationIdentity, DirectConversationListener, DirectTrustListener, MatrixGateway, MatrixSecurityState, MatrixSecurityStateListener, TimelineListener, TimelineTextMessage, VerificationListener } from '../contract';
+import type { CreateEncryptedRoomRequest, DirectConversation, DirectConversationIdentity, DirectConversationListener, DirectTrustListener, JoinEncryptedRoomRequest, MatrixGateway, MatrixRoomId, MatrixSecurityState, MatrixSecurityStateListener, TimelineListener, TimelineTextMessage, VerificationListener } from '../contract';
 import type { MatrixOAuthPort } from '../../auth/matrix-oauth';
 import { ownedVerificationEnvelope, validateVerificationEnvelope } from '../verification-wire';
 import { reduceIncoming } from '../message-timeline';
@@ -1202,6 +1202,43 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
       });
     };
     const readiness = operation.readiness.then(async result => { await recoverPersistedSas(); return result; });
+    const admitted = async <T>(capability: () => Promise<T>): Promise<T> => {
+      const guarded = await epoch.runGuarded(async () => !unavailableTransport() && security === 'ready' && await trustedDevice() ? { allowed: true } : { allowed: false, reason: 'unverified-device', unverified: true }, capability);
+      if (unavailableTransport() || guarded.admitted === false) return unavailable();
+      return guarded.value;
+    };
+    const createRoom = async (request: CreateEncryptedRoomRequest): Promise<MatrixRoomId> => {
+      if (unavailableTransport() || !request.name.trim()) unavailable();
+      const dto = buildEncryptedRoomCreateRequest(request.invitees);
+      const created = await admitted(() => raw.createRoom({ name: request.name, visibility: dto.visibility as never, preset: dto.preset as never, invite: [...dto.invite], initial_state: [...dto.initial_state] }));
+      return roomId(created.room_id);
+    };
+    const joinRoom = async (request: JoinEncryptedRoomRequest): Promise<MatrixRoomId> => {
+      if (unavailableTransport()) unavailable();
+      const requestedRoomId = roomId(request.roomId); const invited = raw.getRoom(requestedRoomId); const membership = invited?.getMyMembership();
+      if (!invited || membership !== 'invite' || !assessPreJoinAdmission({ membership: { userId: session.userId, membership }, strippedState: state(invited) }).allowed) unavailable();
+      const joined = await admitted(() => raw.joinRoom(requestedRoomId));
+      const id = roomId(joined.roomId); if (id !== requestedRoomId) unavailable();
+      return id;
+    };
+    /** Every recipient device must already be trusted, against one unchanged epoch. */
+    const finishStrictAdmission = async (id: MatrixRoomId): Promise<MatrixRoomId> => {
+      const room = await waitForJoinedRoom(raw, id, roomClock); if (!room || unavailableTransport()) return unavailable();
+      const postEpoch = epoch.value; if (!(await post(room)).allowed || unavailableTransport() || !(await trustedDevice()) || epoch.value !== postEpoch) unavailable();
+      transition('ready'); return id;
+    };
+    /** A direct room opens on its structure alone, because the peer can only be
+     * verified inside it; sending has its own proof. The room's first events keep
+     * arriving while it is checked, so an overtaken check is repeated for a while. */
+    const openDirect = async (id: MatrixRoomId, peer: string | undefined): Promise<DirectConversation> => {
+      const deadline = roomClock.now() + ROOM_STATE_STABILIZATION_TIMEOUT_MS;
+      for (;;) {
+        const room = await waitForJoinedRoom(raw, id, roomClock); if (!room || unavailableTransport()) return unavailable();
+        try { const conversation = await direct(room, peer); if (!unavailableTransport()) return conversation; } catch { /* repeat below */ }
+        if (unavailableTransport() || roomClock.now() >= deadline) return unavailable();
+        await roomClock.sleep(ROOM_STATE_STABILIZATION_POLL_MS);
+      }
+    };
     const gateway: MatrixGateway = { start: async () => { await readiness; }, stop: () => operation.stop(), subscribeSecurityState: listener => { listeners.add(listener); listener(security); return () => listeners.delete(listener); },
       observeLocalIdentity: async () => {
         try {
@@ -1222,16 +1259,14 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
           return Object.freeze({ userId: localUserId, deviceId: localDeviceId, profileRef, crossSigningMasterRef: stableMasterRef });
         } catch { return unavailable(); }
       },
-      createEncryptedRoom: async request => { if (unavailableTransport() || !request.name.trim()) unavailable(); const dto = buildEncryptedRoomCreateRequest(request.invitees); const guarded = await epoch.runGuarded(async () => !unavailableTransport() && security === 'ready' && await trustedDevice() ? { allowed: true } : { allowed: false, reason: 'unverified-device', unverified: true }, () => raw.createRoom({ name: request.name, visibility: dto.visibility as never, preset: dto.preset as never, invite: [...dto.invite], initial_state: [...dto.initial_state] })); if (unavailableTransport() || guarded.admitted === false) return unavailable(); const id = roomId(guarded.value.room_id); const room = await waitForJoinedRoom(raw, id, roomClock); if (!room || unavailableTransport()) return unavailable(); const postEpoch = epoch.value; if (!(await post(room)).allowed || unavailableTransport() || !(await trustedDevice()) || epoch.value !== postEpoch) unavailable(); transition('ready'); return id; },
-      joinEncryptedRoom: async request => { if (unavailableTransport()) unavailable(); const requestedRoomId = roomId(request.roomId); const invited = raw.getRoom(requestedRoomId); const membership = invited?.getMyMembership(); if (!invited || membership !== 'invite' || !assessPreJoinAdmission({ membership: { userId: session.userId, membership }, strippedState: state(invited) }).allowed) unavailable(); const guarded = await epoch.runGuarded(async () => !unavailableTransport() && security === 'ready' && await trustedDevice() ? { allowed: true } : { allowed: false, reason: 'unverified-device', unverified: true }, () => raw.joinRoom(requestedRoomId)); if (unavailableTransport() || guarded.admitted === false) return unavailable(); const id = roomId(guarded.value.roomId); if (id !== requestedRoomId) unavailable(); const room = await waitForJoinedRoom(raw, id, roomClock); if (!room || unavailableTransport()) return unavailable(); const postEpoch = epoch.value; if (!(await post(room)).allowed || unavailableTransport() || !(await trustedDevice()) || epoch.value !== postEpoch) unavailable(); transition('ready'); return id; },
+      createEncryptedRoom: async request => finishStrictAdmission(await createRoom(request)),
+      joinEncryptedRoom: async request => finishStrictAdmission(await joinRoom(request)),
       subscribeDirectConversations: listener => { conversationListeners.add(listener); publishConversations(); return () => conversationListeners.delete(listener); },
       createDirectConversation: async request => {
         if (request.peerUserId === userId(session.userId)) unavailable();
-        const id = await gateway.createEncryptedRoom({ name: 'Private conversation', invitees: [request.peerUserId] });
-        const room = await waitForJoinedRoom(raw, id, roomClock); if (!room) unavailable();
-        return direct(room as Room, request.peerUserId);
+        return openDirect(await createRoom({ name: 'Private conversation', invitees: [request.peerUserId] }), request.peerUserId);
       },
-      joinDirectConversation: async request => { const id = await gateway.joinEncryptedRoom(request); const room = raw.getRoom(id); if (!room) unavailable(); return direct(room as Room, undefined); },
+      joinDirectConversation: async request => openDirect(await joinRoom(request), undefined),
       subscribeTimeline: (identity, listener) => { if (stopped()) return () => undefined; rememberTrackedDirectRoom(identity.roomId); const key = identityKey(identity); const entry = timelineListeners.get(key) ?? { identity: Object.freeze({ ...identity }), listeners: new Set<TimelineListener>() }; entry.listeners.add(listener); timelineListeners.set(key, entry); try { listener(Object.freeze([...(messages.get(identity.roomId)?.values() ?? [])].filter(message => sameIdentity(message.identity, identity)).sort((a, b) => a.timestamp - b.timestamp || a.localId.localeCompare(b.localId)))); } catch { /* isolated subscriber */ } return () => { entry.listeners.delete(listener); if (entry.listeners.size === 0) timelineListeners.delete(key); }; },
       sendDirectText: request => own(async () => {
         // Reject a stale identity before reserving an outbox slot or touching
