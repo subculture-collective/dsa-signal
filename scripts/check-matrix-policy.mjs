@@ -364,7 +364,7 @@ function compose(c, locks) {
   };
   buildArgs("migrate", { NODE_IMAGE: locks.NODE_IMAGE, BUILD_MARKER: "development" });
   buildArgs("api", { NODE_IMAGE: locks.NODE_IMAGE, BUILD_MARKER: "development" });
-  buildArgs("web", { NODE_IMAGE: locks.NODE_IMAGE, NGINX_IMAGE: locks.NGINX_IMAGE, BUILD_MARKER: "development", VITE_BUILD_MARKER: "development" });
+  buildArgs("web", { NODE_IMAGE: locks.NODE_IMAGE, NGINX_IMAGE: locks.NGINX_IMAGE, BUILD_MARKER: "development", VITE_BUILD_MARKER: "development", VITE_SUITE_ORG_NAME: "", VITE_SUITE_THEME: "", VITE_SUITE_APPS: "" });
   const memberships = {
     "control-db": ["control-internal"],
     "matrix-db": ["matrix-internal"],
@@ -775,7 +775,7 @@ export function checkBuildLockWiring({ backendDockerfile, webDockerfile, rootCom
   const compose = parseYaml(rootCompose);
   equal(compose.services?.postgres?.image, "${POSTGRES_IMAGE:?use deploy/locks/images.env}");
   equal(compose.services?.api?.build?.args, { NODE_IMAGE: "${NODE_IMAGE:?use deploy/locks/images.env}", BUILD_MARKER: "${VITE_BUILD_MARKER:-development}" });
-  equal(compose.services?.web?.build?.args, { NODE_IMAGE: "${NODE_IMAGE:?use deploy/locks/images.env}", NGINX_IMAGE: "${NGINX_IMAGE:?use deploy/locks/images.env}", BUILD_MARKER: "${VITE_BUILD_MARKER:-development}", VITE_BUILD_MARKER: "${VITE_BUILD_MARKER:-development}" });
+  equal(compose.services?.web?.build?.args, { NODE_IMAGE: "${NODE_IMAGE:?use deploy/locks/images.env}", NGINX_IMAGE: "${NGINX_IMAGE:?use deploy/locks/images.env}", BUILD_MARKER: "${VITE_BUILD_MARKER:-development}", VITE_BUILD_MARKER: "${VITE_BUILD_MARKER:-development}", VITE_SUITE_ORG_NAME: "${VITE_SUITE_ORG_NAME:-}", VITE_SUITE_THEME: "${VITE_SUITE_THEME:-}", VITE_SUITE_APPS: "${VITE_SUITE_APPS:-}" });
   return true;
 }
 export function checkMatrixPolicy({

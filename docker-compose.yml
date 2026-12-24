@@ -86,6 +86,9 @@ services:
         NGINX_IMAGE: ${NGINX_IMAGE:?use deploy/locks/images.env}
         BUILD_MARKER: ${VITE_BUILD_MARKER:-development}
         VITE_BUILD_MARKER: ${VITE_BUILD_MARKER:-development}
+        VITE_SUITE_ORG_NAME: ${VITE_SUITE_ORG_NAME:-}
+        VITE_SUITE_THEME: ${VITE_SUITE_THEME:-}
+        VITE_SUITE_APPS: ${VITE_SUITE_APPS:-}
     ports:
       - "${WEB_PORT:-5173}:80"
 

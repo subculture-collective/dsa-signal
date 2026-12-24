@@ -101,7 +101,7 @@ services:
       retries: 12
     depends_on: { migrate: { condition: service_completed_successfully } }
   web:
-    build: { context: ../.., dockerfile: web/Dockerfile, args: { NODE_IMAGE: "${NODE_IMAGE:?}", NGINX_IMAGE: "${NGINX_IMAGE:?}", BUILD_MARKER: "${VITE_BUILD_MARKER:-development}", VITE_BUILD_MARKER: "${VITE_BUILD_MARKER:-development}" } }
+    build: { context: ../.., dockerfile: web/Dockerfile, args: { NODE_IMAGE: "${NODE_IMAGE:?}", NGINX_IMAGE: "${NGINX_IMAGE:?}", BUILD_MARKER: "${VITE_BUILD_MARKER:-development}", VITE_BUILD_MARKER: "${VITE_BUILD_MARKER:-development}", VITE_SUITE_ORG_NAME: "${VITE_SUITE_ORG_NAME:-}", VITE_SUITE_THEME: "${VITE_SUITE_THEME:-}", VITE_SUITE_APPS: "${VITE_SUITE_APPS:-}" } }
     profiles: [full]
     networks: [control-internal]
     depends_on: { mas-ready: { condition: service_completed_successfully } }

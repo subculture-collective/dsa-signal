@@ -77,6 +77,9 @@ importers:
       '@dsaslate/foundation-client':
         specifier: 0.2.0
         version: 0.2.0
+      '@dsaslate/ui':
+        specifier: 0.1.1
+        version: 0.1.1(react@19.3.1)
       matrix-js-sdk:
         specifier: 42.0.0
         version: 42.0.0(patch_hash=7f63b142c2aab67d18023a9e3390bf929f9fb382f76462d87012e3fe6bf36c93)
@@ -365,6 +368,12 @@ packages:
     resolution: {integrity: sha512-G4TgMdOln3TPAVHeivHQ2wy/IGLTUSDygcQwxxMgo5OyzbSNhihNnZlsKUKKArkP/2R4l8t4JRNheQC3CYwLFw==, tarball: https://git.subcult.tv/api/packages/subculture-collective/npm/%40dsaslate%2Ffoundation-client/-/0.2.0/foundation-client-0.2.0.tgz}
     engines: {node: '>=20'}
 
+  '@dsaslate/ui@0.1.1':
+    resolution: {integrity: sha512-FOmicfGsOEaqVT2LxQQEY0A8zgREYh4J7pQtoJVat24YBlAlSLWqKP/5nCsSb9IM8YmO3I8F3TyFQD4WhZLCbg==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      react: ^19.0.0
+
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
     engines: {node: '>=18'}
@@ -562,6 +571,9 @@ packages:
   '@eslint/plugin-kit@0.4.1':
     resolution: {integrity: sha512-43/qtrDUokr7LJqoF2c3+RInu/t4zfrpYdoSDfYyhg52rwLV6TnOvdG4fXm7IkSB3wErkcmJS9iEhjVtOSEjjA==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
+
+  '@fontsource-variable/roboto-slab@5.3.1':
+    resolution: {integrity: sha512-W9QZZGzQsa+mcyrW46G3E40JefYtyqxIkIFnLO5NZknFKK4W6XrBCWaH4r8vADf0rNPhRXyy4zzZJulD+FVArw==}
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -2619,6 +2631,11 @@ snapshots:
     dependencies:
       '@atproto/lex': 0.2.3
 
+  '@dsaslate/ui@0.1.1(react@19.3.1)':
+    dependencies:
+      '@fontsource-variable/roboto-slab': 5.3.1
+      react: 19.3.1
+
   '@esbuild/aix-ppc64@0.28.2':
     optional: true
 
@@ -2744,6 +2761,8 @@ snapshots:
     dependencies:
       '@eslint/core': 0.17.0
       levn: 0.4.1
+
+  '@fontsource-variable/roboto-slab@5.3.1': {}
 
   '@humanfs/core@0.19.2':
     dependencies:

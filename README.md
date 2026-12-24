@@ -92,6 +92,21 @@ not create the database roles or run migrations: create the roles, then run
 migration variables. Some migrations must run with the API stopped; read
 `docs/runbooks/` before upgrading a running deployment.
 
+The web app shows the header the DSA Slate apps share
+([`@dsaslate/ui`](https://github.com/subculture-collective/dsa-proto/tree/main/packages/ui)).
+Its settings are read when the web app is built, not when it runs. Pass them to
+`vite` as environment variables, or to `web/Dockerfile` as build arguments; both
+Compose files pass them through. Leave one empty or unset for the default.
+
+- `VITE_SUITE_ORG_NAME`: the organization name in the header; default `Slate`
+- `VITE_SUITE_THEME`: `dsa` for the DSA colors; default is the neutral theme
+- `VITE_SUITE_APPS`: the app switcher, as a JSON array of `{"id","label","href"}`
+  objects; default is Directory, Forum, Chat and Meetings with relative links.
+  Use the id `chat` for this app. The web image serves the app at `/` only, so
+  set real addresses here unless a gateway serves the default paths. Do not put
+  tokens or query strings in an address. A value of the wrong shape stops the
+  page from loading.
+
 To try sign-in locally against dsa-proto's local Foundation, run `make suite-up`
 there and then here. See
 [the local topology runbook](docs/runbooks/matrix-local.md#sign-in-against-the-local-foundation).
