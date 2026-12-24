@@ -131,5 +131,8 @@ Synapse found differences from the recorded test exchanges.
 - The SDK reports Started again for every later step of the same comparison.
 - Both sides publish signatures after `done`, so trust can take a few seconds
   and several key events to settle. The trust proof repeats for up to 12 seconds.
+- The SDK puts its own unsent, unencrypted copy of a message on the timeline
+  before it encrypts it. That copy has a `status`. The server's copy replaces it
+  through `LocalEchoUpdated` only, with `status` set to null.
 - `roomEpoch` names a conversation and advances only on that room's events. The
   policy epoch still advances on every key, device, trust and room event.

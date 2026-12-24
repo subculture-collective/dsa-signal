@@ -591,6 +591,9 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
     };
     receiveTimeline = (event, room, toStart, removed) => enqueueTimeline(async () => {
       if (unavailableTransport()) return;
+      // The SDK first shows its own unsent, still unencrypted copy of a message.
+      // Only the server's copy counts; it has no send status.
+      if (typeof event.status === 'string') return;
       // Verification requests share the outer message type but belong solely to
       // the verification index; they are never chat plaintext candidates.
       const eventRoomId = event.getRoomId?.();
@@ -678,7 +681,8 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
       if (event.getType() !== 'm.room.message' || !object(content) || content.msgtype !== 'm.text' || !text(content.body) || Object.prototype.hasOwnProperty.call(content, 'm.relates_to')) { update(undefined); poisonTransport(); return; }
       update(content.body);
     });
-    receiveLocalEcho = (event, room) => { if (unavailableTransport() || !room || event.getRoomId?.() !== room.roomId || event.getSender?.() !== session.userId) return; const transactionId = txn(event) ?? event.getUnsigned?.()?.transaction_id; if (typeof transactionId !== 'string') return; const type = event.getType?.(); if (type !== 'm.room.message' && type !== 'm.room.encrypted') return; void enqueueTransaction(transactionId, async () => { const attempt = attempts.get(transactionId); if (attempt) attempt.localEvent = event; }); };
+    // The server's copy replaces the unsent one without a new timeline event.
+    receiveLocalEcho = (event, room) => { if (unavailableTransport() || !room || event.getRoomId?.() !== room.roomId || event.getSender?.() !== session.userId) return; const transactionId = txn(event) ?? event.getUnsigned?.()?.transaction_id; if (typeof transactionId !== 'string') return; const type = event.getType?.(); if (type !== 'm.room.message' && type !== 'm.room.encrypted') return; void enqueueTransaction(transactionId, async () => { const attempt = attempts.get(transactionId); if (attempt) attempt.localEvent = event; }); if (event.status === null) receiveTimeline(event, room); };
     reconcileSync = async current => { if (current !== SyncState.Syncing || unavailableTransport()) return; syncQueue = syncQueue.then(async () => { await timelineQueue; if (unavailableTransport() || timelineFailed) return; try { await dependencies.store.incrementSyncGeneration({ profileId: session.profileId }); } catch { timelineFailed = true; poisonTransport(); } }); await syncQueue; };
     const activeMembers = (room: Room): readonly { userId: string; membership: string }[] => {
       const candidate = room as unknown as { getMembers?: () => readonly { userId: string; membership: string }[] };

@@ -139,6 +139,23 @@ describe('Matrix SDK adapter', () => {
     await expect(fixture.operation.gateway!.sendDirectText({ roomId: '!r:test' as never, peerUserId: '@peer:test' as never, body: 'blocked', transactionId: 't' as never })).rejects.toThrow('unavailable');
     expect(raw.sendMessage).not.toHaveBeenCalled();
   });
+  it.each([['encrypted', 'm.room.encrypted', false], ['unencrypted', 'm.room.message', true]] as const)('ignores the unsent copy of an own message and judges the %s one from the server', async (_name, wireType, blocked) => {
+    const body = 'hello'; const bodyHash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))), byte => byte.toString(16).padStart(2, '0')).join('');
+    const record = { profileId: session.profileId, transactionId: 'own', roomId: '!r:test', bodyHash, retryConsumed: false, state: 'local-pending' as const, indeterminate: false, baselineGeneration: 0, requiredGeneration: 0, generation: 1 };
+    const reconcileOutboxRemoteEcho = vi.fn(async () => ({ kind: 'updated' as const, record: { ...record, state: 'synced' as const, eventId: '$own', generation: 2 } }));
+    const fixture = await startAdapterFixture({ postRoom: directRoom, store: { ...strictStore(), getTextOutboxRecord: async () => record, reconcileOutboxRemoteEcho } });
+    const states: string[] = []; fixture.operation.gateway!.subscribeSecurityState(state => states.push(state));
+    const seen: unknown[][] = []; fixture.operation.gateway!.subscribeTimeline('!r:test' as never, value => seen.push([...value]));
+    const event = { status: 'sending' as string | null, wire: 'm.room.message', id: '~!r:test:own', getType: () => 'm.room.message', getWireType() { return this.wire; }, getContent: () => ({ msgtype: 'm.text', body }), getSender: () => session.userId, getTxnId: () => 'own', getId() { return this.id; }, getRoomId: () => '!r:test', getTs: () => 1 };
+    fixture.emit('timeline', event as never, directRoom as never);
+    await new Promise(resolve => setTimeout(resolve));
+    expect(states).not.toContain('blocked'); expect(reconcileOutboxRemoteEcho).not.toHaveBeenCalled();
+    Object.assign(event, { status: null, wire: wireType, id: '$own' });
+    fixture.emit('localEcho', event as never, directRoom as never);
+    if (blocked) { await vi.waitFor(() => expect(states).toContain('blocked')); expect(reconcileOutboxRemoteEcho).not.toHaveBeenCalled(); return; }
+    await vi.waitFor(() => expect(seen.at(-1)).toMatchObject([{ direction: 'outgoing', delivery: 'synced', eventId: '$own', plaintext: body }]));
+    expect(states).not.toContain('blocked');
+  });
   it('admits an exact self-to-peer plaintext verification request without a room callback', async () => {
     const members = [{ userId: session.userId, membership: 'join' }, { userId: '@peer:test', membership: 'join' }];
     const fixture = await startAdapterFixture({ postRoom: { ...room('join', members), getMembers: () => members } });
