@@ -60,8 +60,12 @@ describe('production OIDC provider factory', () => {
     const jwks = await request('/oidc/jwks'); expect(JSON.parse(jwks.body)).toEqual({ keys: [active, overlap].map(({ kty, n, e, kid, use, alg }) => ({ kty, n, e, kid, use, alg })) });
     const discovery = JSON.parse((await request('/oidc/.well-known/openid-configuration')).body) as Record<string, unknown>;
     expect(discovery).toMatchObject({ id_token_signing_alg_values_supported: ['RS256'], scopes_supported: ['openid', 'dsa_signal_entitlement'], response_types_supported: ['code'], grant_types_supported: ['authorization_code'], token_endpoint_auth_methods_supported: ['client_secret_basic'], subject_types_supported: ['pairwise'], code_challenge_methods_supported: ['S256'] });
-    for (const parameters of [auth(), auth({ response_mode: 'query' })]) expect((await request(`/oidc/auth?${parameters}`)).status).toBe(303);
-    const invalids = [(p: URLSearchParams) => p.set('response_mode', 'form_post'), (p: URLSearchParams) => p.set('response_mode', 'fragment'), (p: URLSearchParams) => p.set('redirect_uri', 'https://wrong.example'), (p: URLSearchParams) => p.set('client_id', 'wrong'), (p: URLSearchParams) => p.set('scope', 'openid'), (p: URLSearchParams) => p.delete('state'), (p: URLSearchParams) => p.delete('nonce'), (p: URLSearchParams) => p.delete('code_challenge'), (p: URLSearchParams) => p.set('code_challenge_method', 'plain')];
+    for (const parameters of [auth(), auth({ response_mode: 'query' }), auth({ scope: 'dsa_signal_entitlement openid' })]) {
+      const reply = await request(`/oidc/auth?${parameters}`); expect(reply.status).toBe(303);
+      // An error is also a 303, back to the client.
+      expect(String(reply.headers.location)).not.toContain('error=');
+    }
+    const invalids = [(p: URLSearchParams) => p.set('response_mode', 'form_post'), (p: URLSearchParams) => p.set('response_mode', 'fragment'), (p: URLSearchParams) => p.set('redirect_uri', 'https://wrong.example'), (p: URLSearchParams) => p.set('client_id', 'wrong'), (p: URLSearchParams) => p.set('scope', 'openid'), (p: URLSearchParams) => p.set('scope', 'dsa_signal_entitlement openid profile'), (p: URLSearchParams) => p.delete('state'), (p: URLSearchParams) => p.delete('nonce'), (p: URLSearchParams) => p.delete('code_challenge'), (p: URLSearchParams) => p.set('code_challenge_method', 'plain')];
     for (const mutate of invalids) { const parameters = auth(); mutate(parameters); const interactions: string[] = []; const reply = await request(`/oidc/auth?${parameters}`, 'GET', {}, undefined, interactions); expect(`${reply.body}${String(reply.headers.location ?? '')}`).toContain('error'); expect(`${reply.body}${String(reply.headers.location ?? '')}`).not.toContain('server_error'); expect(interactions).toEqual([]); }
   });
 });

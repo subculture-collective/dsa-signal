@@ -21,7 +21,8 @@ The issuer is exactly `${PWA_ORIGIN}/oidc`; startup rejects a byte-unequal
 origin. The sole static opaque confidential MAS client uses `client_secret_basic`,
 one configured redirect URI `${OIDC_SECTOR}/upstream/callback/<26 uppercase
 Crockford-ULID chars>`, code grant/response type, `query` at runtime, scopes
-`openid dsa_signal_entitlement`, and mandatory S256 PKCE, state, and nonce.
+`openid` and `dsa_signal_entitlement`, and mandatory S256 PKCE, state, and nonce.
+Both scopes and no others are required, in any order: MAS sorts them.
 Only RS256 is enabled. Implicit, hybrid, password, device, client credentials,
 refresh/offline tokens, registration, PAR, CIBA, introspection, UserInfo,
 revocation, resource indicators, RP and backchannel logout are disabled.
