@@ -65,7 +65,7 @@ describe('production OIDC provider factory', () => {
       // An error is also a 303, back to the client.
       expect(String(reply.headers.location)).not.toContain('error=');
     }
-    const invalids = [(p: URLSearchParams) => p.set('response_mode', 'form_post'), (p: URLSearchParams) => p.set('response_mode', 'fragment'), (p: URLSearchParams) => p.set('redirect_uri', 'https://wrong.example'), (p: URLSearchParams) => p.set('client_id', 'wrong'), (p: URLSearchParams) => p.set('scope', 'openid'), (p: URLSearchParams) => p.set('scope', 'dsa_signal_entitlement openid profile'), (p: URLSearchParams) => p.delete('state'), (p: URLSearchParams) => p.delete('nonce'), (p: URLSearchParams) => p.delete('code_challenge'), (p: URLSearchParams) => p.set('code_challenge_method', 'plain')];
+    const invalids = [(p: URLSearchParams) => p.set('response_mode', 'form_post'), (p: URLSearchParams) => p.set('response_mode', 'fragment'), (p: URLSearchParams) => p.set('redirect_uri', 'https://wrong.example'), (p: URLSearchParams) => p.set('client_id', 'wrong'), (p: URLSearchParams) => p.set('scope', 'openid'), (p: URLSearchParams) => p.delete('state'), (p: URLSearchParams) => p.delete('nonce'), (p: URLSearchParams) => p.delete('code_challenge'), (p: URLSearchParams) => p.set('code_challenge_method', 'plain')];
     for (const mutate of invalids) { const parameters = auth(); mutate(parameters); const interactions: string[] = []; const reply = await request(`/oidc/auth?${parameters}`, 'GET', {}, undefined, interactions); expect(`${reply.body}${String(reply.headers.location ?? '')}`).toContain('error'); expect(`${reply.body}${String(reply.headers.location ?? '')}`).not.toContain('server_error'); expect(interactions).toEqual([]); }
   });
 });

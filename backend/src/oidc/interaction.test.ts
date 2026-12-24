@@ -331,6 +331,21 @@ describe('OIDC interaction fail-closed validation', () => {
     expect(response.headers).not.toHaveProperty('set-cookie');
   });
 
+  it('sends a page whose form a browser can submit', async () => {
+    const provider = { interactionDetails: async () => ({ jti: id, cid: id, params: { client_id: clientId, redirect_uri: redirectUri } }) };
+    const pool = poolFixture(async (sql) => {
+      if (sql.includes('clock_timestamp')) return { rows: [{ decision_now: new Date() }] };
+      if (sql.includes('INSERT INTO oidc.interaction_csrf')) return { rowCount: 1, rows: [] };
+      return { rowCount: 0, rows: [] };
+    });
+    const response = responseFixture();
+    await createInteractionHandler(options(provider, pool) as never)({ method: 'GET', url: '/oidc/interaction', rawHeaders: [], headers: {} } as never, response as never);
+    expect(response.statusCode).toBe(200);
+    // With no-referrer, the form's Origin header would be `null` and the POST would be refused.
+    expect(response.headers['referrer-policy']).toBe('same-origin');
+    expect(response.headers['content-security-policy']).toBe("default-src 'none'; frame-ancestors 'none'; form-action 'self' https://mas.example; base-uri 'none'");
+  });
+
   it('destroys the response without emitting output when the GET commit is indeterminate', async () => {
     let caught: unknown;
     const provider = {

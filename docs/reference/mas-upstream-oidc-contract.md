@@ -22,7 +22,8 @@ origin. The sole static opaque confidential MAS client uses `client_secret_basic
 one configured redirect URI `${OIDC_SECTOR}/upstream/callback/<26 uppercase
 Crockford-ULID chars>`, code grant/response type, `query` at runtime, scopes
 `openid` and `dsa_signal_entitlement`, and mandatory S256 PKCE, state, and nonce.
-Both scopes and no others are required, in any order: MAS sorts them.
+Both scopes are required, in any order: MAS sorts them. The provider ignores a
+scope that it does not know and never grants it.
 Only RS256 is enabled. Implicit, hybrid, password, device, client credentials,
 refresh/offline tokens, registration, PAR, CIBA, introspection, UserInfo,
 revocation, resource indicators, RP and backchannel logout are disabled.
@@ -118,8 +119,11 @@ NOT call `interactionFinished()`, which ends the Node response before the
 application transaction can commit.
 
 The cross-site GET interaction renders fixed data-free HTML with `Cache-Control:
-no-store`, `Referrer-Policy: no-referrer`, and CSP `default-src 'none';
-frame-ancestors 'none'; form-action 'self'; base-uri 'none'`; it cannot decide.
+no-store`, `Referrer-Policy: same-origin`, and CSP `default-src 'none';
+frame-ancestors 'none'; form-action 'self' ${OIDC_SECTOR}; base-uri 'none'`; it
+cannot decide. With `no-referrer`, browsers send `Origin: null` with the form, so
+the POST would be refused. Browsers also apply `form-action` to the redirects
+after the POST, which end at MAS. Every other response keeps `no-referrer`.
 The provider Session cookie is exactly `__Host-dsa_signal_oidc_session` with
 `Path=/`. The provider-enforced narrow cookies are
 `dsa_signal_oidc_interaction` with `Path=/oidc/interaction` and
