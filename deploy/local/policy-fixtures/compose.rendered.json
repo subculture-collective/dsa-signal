@@ -762,7 +762,10 @@
           "BUILD_MARKER": "development",
           "NGINX_IMAGE": "nginx@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de",
           "NODE_IMAGE": "node@sha256:a0b9bf06e4e6193cf7a0f58816cc935ff8c2a908f81e6f1a95432d679c54fbfd",
-          "VITE_BUILD_MARKER": "development"
+          "VITE_BUILD_MARKER": "development",
+          "VITE_SUITE_APPS": "",
+          "VITE_SUITE_ORG_NAME": "",
+          "VITE_SUITE_THEME": ""
         },
         "context": "<repo>",
         "dockerfile": "web/Dockerfile"

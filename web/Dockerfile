@@ -6,7 +6,14 @@ ARG VITE_BUILD_MARKER=development
 ENV VITE_BUILD_MARKER=$VITE_BUILD_MARKER
 ARG VITE_FOUNDATION_BASE_URL=
 ENV VITE_FOUNDATION_BASE_URL=$VITE_FOUNDATION_BASE_URL
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+# The suite header's settings are read at build time; empty means the default.
+ARG VITE_SUITE_ORG_NAME=""
+ARG VITE_SUITE_THEME=""
+ARG VITE_SUITE_APPS=""
+ENV VITE_SUITE_ORG_NAME=$VITE_SUITE_ORG_NAME \
+    VITE_SUITE_THEME=$VITE_SUITE_THEME \
+    VITE_SUITE_APPS=$VITE_SUITE_APPS
+COPY .npmrc package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches ./patches
 COPY backend/package.json ./backend/package.json
 COPY web/package.json ./web/package.json

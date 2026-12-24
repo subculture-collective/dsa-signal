@@ -3,6 +3,7 @@ import { ConversationView, type PendingTextAttempt } from './features/conversati
 import type { DirectConversation, LocalIdentityObservation, MatrixRuntime, MatrixSecurityState } from './matrix';
 import { parseMatrixUserId, parseSupportedDomainRoomId } from './matrix/identifiers';
 import type { IdentityOutcome, IdentitySignInPort } from './auth/identity-handoff';
+import { AppHeader } from './suite';
 
 type RoomOperation = 'create' | 'join' | undefined;
 
@@ -46,14 +47,21 @@ const stateCopy: Record<MatrixSecurityState, { label: string; title: string; det
   failed: { label: 'FAILED', title: 'Secure setup could not continue', detail: 'The secure session could not be completed. Try signing in again before taking room actions.' },
 };
 
+const tone = {
+  warn: { panel: 'border-warn-text shadow-[6px_6px_0_0_var(--warn-tint)]', badge: 'border-warn-text bg-warn-tint text-warn-text' },
+  danger: { panel: 'border-danger-text shadow-[6px_6px_0_0_var(--danger-tint)]', badge: 'border-danger-text bg-danger-tint text-danger-text' },
+  ok: { panel: 'border-ok-text shadow-[6px_6px_0_0_var(--ok-tint)]', badge: 'border-ok-text bg-ok-tint text-ok-text' },
+  neutral: { panel: 'border-line shadow-[6px_6px_0_0_var(--surface-raised)]', badge: 'border-line bg-surface-raised text-ink' },
+};
+
 const stateTone: Record<MatrixSecurityState, { panel: string; badge: string }> = {
-  starting: { panel: 'border-amber-300 shadow-[6px_6px_0_0_#fcd34d]', badge: 'border-amber-100 bg-amber-300 text-zinc-950' },
-  blocked: { panel: 'border-fuchsia-300 shadow-[6px_6px_0_0_#f0abfc]', badge: 'border-fuchsia-200 bg-fuchsia-300 text-zinc-950' },
-  follower: { panel: 'border-cyan-300 shadow-[6px_6px_0_0_#67e8f9]', badge: 'border-cyan-100 bg-cyan-300 text-zinc-950' },
-  unverified: { panel: 'border-amber-300 shadow-[6px_6px_0_0_#fcd34d]', badge: 'border-amber-100 bg-amber-300 text-zinc-950' },
-  ready: { panel: 'border-lime-300 shadow-[6px_6px_0_0_#d9f99d]', badge: 'border-lime-200 bg-lime-300 text-zinc-950' },
-  stopped: { panel: 'border-fuchsia-300 shadow-[6px_6px_0_0_#f0abfc]', badge: 'border-fuchsia-200 bg-fuchsia-300 text-zinc-950' },
-  failed: { panel: 'border-fuchsia-300 shadow-[6px_6px_0_0_#f0abfc]', badge: 'border-fuchsia-200 bg-fuchsia-300 text-zinc-950' },
+  starting: tone.warn,
+  blocked: tone.danger,
+  follower: tone.neutral,
+  unverified: tone.warn,
+  ready: tone.ok,
+  stopped: tone.danger,
+  failed: tone.danger,
 };
 
 /** Keeps a redirecting sign-in action single-flight without surfacing its failure details. */
@@ -92,16 +100,16 @@ export function IdentitySignIn({ identity, outcome }: { readonly identity?: Iden
   };
   const message = notice || (outcome === 'failed' ? 'Sign-in could not be completed. Please try again.' : '');
   return (
-    <section aria-labelledby="identity-heading" className="border border-zinc-700 bg-zinc-900 p-5">
+    <section aria-labelledby="identity-heading" className="border border-line bg-surface-raised p-5">
       <h2 id="identity-heading" className="font-mono text-sm font-bold uppercase tracking-[0.12em]">Account access</h2>
-      <p className="mt-2 text-sm leading-6 text-zinc-300">Sign in with your DSA account first. You will confirm it on the DSA site and come back here to restore this tab’s encrypted workspace.</p>
+      <p className="mt-2 text-sm leading-6 text-ink-muted">Sign in with your DSA account first. You will confirm it on the DSA site and come back here to restore this tab’s encrypted workspace.</p>
       <form onSubmit={start} className="mt-4 space-y-3">
         <label className="block text-sm font-bold" htmlFor="dsa-handle">DSA handle
-          <input id="dsa-handle" value={handle} onChange={event => setHandle(event.target.value)} disabled={checking || starting} autoCapitalize="off" autoComplete="username" spellCheck={false} className="mt-1 block w-full border-2 border-zinc-600 bg-zinc-950 px-3 py-2 text-base text-white disabled:cursor-not-allowed disabled:opacity-60" />
+          <input id="dsa-handle" value={handle} onChange={event => setHandle(event.target.value)} disabled={checking || starting} autoCapitalize="off" autoComplete="username" spellCheck={false} className="mt-1 block w-full border-2 border-line bg-surface px-3 py-2 text-base text-ink disabled:cursor-not-allowed disabled:opacity-60" />
         </label>
-        <button type="submit" disabled={!identity || checking || starting} className="w-full border-2 border-lime-300 bg-lime-300 px-4 py-3 font-black uppercase text-zinc-950 hover:bg-lime-200 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-fuchsia-300 disabled:cursor-not-allowed disabled:opacity-60">{checking ? 'Checking sign-in…' : starting ? 'Opening DSA sign-in…' : 'Continue with DSA'}</button>
+        <button type="submit" disabled={!identity || checking || starting} className="w-full border-2 border-brand-text bg-brand-text px-4 py-3 font-black uppercase text-on-brand hover:underline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text disabled:cursor-not-allowed disabled:opacity-60">{checking ? 'Checking sign-in…' : starting ? 'Opening DSA sign-in…' : 'Continue with DSA'}</button>
       </form>
-      {message && <p role="status" aria-live="polite" aria-atomic="true" className="mt-3 text-sm font-bold text-fuchsia-200">{message}</p>}
+      {message && <p role="status" aria-live="polite" aria-atomic="true" className="mt-3 text-sm font-bold text-danger-text">{message}</p>}
     </section>
   );
 }
@@ -111,16 +119,16 @@ export function SecurityState({ state }: { readonly state: MatrixSecurityState }
   const tone = stateTone[state];
 
   return (
-    <section aria-labelledby="security-heading" className={`border-2 bg-zinc-950 p-5 ${tone.panel} sm:p-6`}>
+    <section aria-labelledby="security-heading" className={`border-2 bg-surface p-5 ${tone.panel} sm:p-6`}>
       <p role="status" aria-atomic="true" className="sr-only">{copy.label}: {copy.title}. {copy.detail}</p>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <p className="font-mono text-xs font-bold tracking-[0.16em] text-lime-200">SECURITY STATE</p>
-          <h2 id="security-heading" className="mt-2 text-2xl font-black uppercase tracking-tight text-white">{copy.title}</h2>
+          <p className="font-mono text-xs font-bold tracking-[0.16em] text-brand-text">SECURITY STATE</p>
+          <h2 id="security-heading" className="mt-2 text-2xl font-black uppercase tracking-tight text-ink">{copy.title}</h2>
         </div>
         <span className={`border px-2 py-1 font-mono text-xs font-black tracking-[0.12em] ${tone.badge}`}>{copy.label}</span>
       </div>
-      <p className="mt-4 max-w-2xl text-sm leading-6 text-zinc-200">{copy.detail}</p>
+      <p className="mt-4 max-w-2xl text-sm leading-6 text-ink">{copy.detail}</p>
     </section>
   );
 }
@@ -183,38 +191,38 @@ function RoomControlsAuthority({ state, runtime }: { readonly state: MatrixSecur
 
   if (!ready) {
     return (
-      <section aria-labelledby="room-actions-heading" className="border border-zinc-700 bg-zinc-900 p-5">
-        <h2 id="room-actions-heading" className="font-mono text-sm font-bold uppercase tracking-[0.12em] text-zinc-100">Direct conversation actions locked</h2>
-        <p className="mt-2 text-sm leading-6 text-zinc-300">Create and join controls appear only after this tab has a verified, persistent encryption workspace.</p>
+      <section aria-labelledby="room-actions-heading" className="border border-line bg-surface-raised p-5">
+        <h2 id="room-actions-heading" className="font-mono text-sm font-bold uppercase tracking-[0.12em] text-ink">Direct conversation actions locked</h2>
+        <p className="mt-2 text-sm leading-6 text-ink-muted">Create and join controls appear only after this tab has a verified, persistent encryption workspace.</p>
       </section>
     );
   }
 
   return (
-    <section aria-labelledby="room-actions-heading" className="border-2 border-white bg-white p-5 text-zinc-950 shadow-[6px_6px_0_0_#f472b6] sm:p-6">
+    <section aria-labelledby="room-actions-heading" className="border-2 border-ink bg-surface p-5 shadow-[6px_6px_0_0_var(--brand-tint)] sm:p-6">
       <div className="flex flex-wrap items-baseline justify-between gap-4">
         <h2 id="room-actions-heading" className="text-xl font-black uppercase">One-peer direct setup</h2>
         <span className="font-mono text-xs font-bold">TASK 9</span>
       </div>
-      <p className="mt-2 text-sm leading-6 text-zinc-700">Create or join one encrypted, exact-two-person line. Groups are not supported here.</p>
+      <p className="mt-2 text-sm leading-6 text-ink-muted">Create or join one encrypted, exact-two-person line. Groups are not supported here.</p>
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
-        <form onSubmit={createRoom} className="space-y-3 border-2 border-zinc-950 p-4">
+        <form onSubmit={createRoom} className="space-y-3 border-2 border-line p-4">
           <h3 className="font-bold uppercase">Create direct conversation</h3>
           <label className="block text-sm font-bold" htmlFor="direct-peer">One peer
-            <input id="direct-peer" value={peer} onChange={event => setPeer(event.target.value)} disabled={busy} autoCapitalize="off" autoComplete="off" spellCheck={false} className="mt-1 block w-full border-2 border-zinc-950 bg-white px-3 py-2 text-base disabled:cursor-not-allowed disabled:opacity-60" />
+            <input id="direct-peer" value={peer} onChange={event => setPeer(event.target.value)} disabled={busy} autoCapitalize="off" autoComplete="off" spellCheck={false} className="mt-1 block w-full border-2 border-line bg-surface px-3 py-2 text-base disabled:cursor-not-allowed disabled:opacity-60" />
           </label>
-          <button type="submit" disabled={busy} className="w-full border-2 border-zinc-950 bg-lime-300 px-3 py-2 font-black uppercase hover:bg-lime-200 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-fuchsia-600 disabled:cursor-not-allowed disabled:opacity-60">{operation === 'create' ? 'Creating…' : 'Create direct conversation'}</button>
+          <button type="submit" disabled={busy} className="w-full border-2 border-brand-text bg-brand-text px-3 py-2 font-black uppercase text-on-brand hover:underline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text disabled:cursor-not-allowed disabled:opacity-60">{operation === 'create' ? 'Creating…' : 'Create direct conversation'}</button>
         </form>
-        <form onSubmit={joinRoom} className="space-y-3 border-2 border-zinc-950 p-4">
+        <form onSubmit={joinRoom} className="space-y-3 border-2 border-line p-4">
           <h3 className="font-bold uppercase">Join direct conversation</h3>
           <label className="block text-sm font-bold" htmlFor="room-id">Matrix room ID
-            <input id="room-id" value={roomId} onChange={event => setRoomId(event.target.value)} disabled={busy} autoCapitalize="off" autoComplete="off" spellCheck={false} aria-describedby="room-id-help" className="mt-1 block w-full border-2 border-zinc-950 bg-white px-3 py-2 text-base disabled:cursor-not-allowed disabled:opacity-60" />
+            <input id="room-id" value={roomId} onChange={event => setRoomId(event.target.value)} disabled={busy} autoCapitalize="off" autoComplete="off" spellCheck={false} aria-describedby="room-id-help" className="mt-1 block w-full border-2 border-line bg-surface px-3 py-2 text-base disabled:cursor-not-allowed disabled:opacity-60" />
           </label>
-          <p id="room-id-help" className="text-sm leading-5 text-zinc-700">Use the Matrix room ID for a one-peer direct room only.</p>
-          <button type="submit" disabled={busy} className="w-full border-2 border-zinc-950 bg-fuchsia-300 px-3 py-2 font-black uppercase hover:bg-fuchsia-200 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-fuchsia-600 disabled:cursor-not-allowed disabled:opacity-60">{operation === 'join' ? 'Joining…' : 'Join direct conversation'}</button>
+          <p id="room-id-help" className="text-sm leading-5 text-ink-muted">Use the Matrix room ID for a one-peer direct room only.</p>
+          <button type="submit" disabled={busy} className="w-full border-2 border-brand-text bg-brand-tint px-3 py-2 font-black uppercase text-brand-text hover:underline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text disabled:cursor-not-allowed disabled:opacity-60">{operation === 'join' ? 'Joining…' : 'Join direct conversation'}</button>
         </form>
       </div>
-      {notice && <p role="status" aria-live="polite" aria-atomic="true" className="mt-4 border-l-4 border-zinc-950 pl-3 text-sm font-bold">{notice}</p>}
+      {notice && <p role="status" aria-live="polite" aria-atomic="true" className="mt-4 border-l-4 border-ink pl-3 text-sm font-bold">{notice}</p>}
     </section>
   );
 }
@@ -270,7 +278,7 @@ export function RehearsalReferences({ state, runtime, conversation }: { readonly
     });
   };
 
-  const reference = (label: string, value: string) => <div className="border-l-4 border-lime-300 pl-3" key={label}><dt className="font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-zinc-400">{label}</dt><dd className="mt-1 select-text break-all font-mono text-sm text-white"><bdi dir="ltr">{value}</bdi></dd></div>;
+  const reference = (label: string, value: string) => <div className="border-l-4 border-brand-text pl-3" key={label}><dt className="font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-ink-muted">{label}</dt><dd className="mt-1 select-text break-all font-mono text-sm text-ink"><bdi dir="ltr">{value}</bdi></dd></div>;
   const canReveal = state === 'ready' && Boolean(runtime?.gateway);
   // Rendering is also scope/runtime gated, so a prop replacement cannot flash old metadata before effects run.
   const shown = state === 'ready' && Boolean(runtime?.gateway) && visibility === 'shown' && publishedScope.current === scope && publishedRuntime.current === runtime;
@@ -284,19 +292,19 @@ export function RehearsalReferences({ state, runtime, conversation }: { readonly
     restoreShowButtonFocus.current = false;
     showButton.current?.focus();
   }, [shown, visibility]);
-  return <section aria-labelledby="rehearsal-references-heading" className="border-2 border-cyan-300 bg-zinc-900 p-5 shadow-[6px_6px_0_0_#67e8f9]">
-    <p className="font-mono text-xs font-bold tracking-[0.15em] text-cyan-200">G2 REHEARSAL</p>
-    <h2 id="rehearsal-references-heading" className="mt-2 text-xl font-black uppercase text-white">Local continuity references</h2>
-    <p id="rehearsal-reference-privacy" className="mt-3 border-l-4 border-amber-300 pl-3 text-sm leading-6 text-amber-100">These are sensitive, linkable metadata—not credentials. Reveal them only for a local rehearsal, and hide them when finished.</p>
-    {shown ? <><dl className="mt-5 space-y-4">{reference('Account', observation!.userId)}{reference('Device', observation!.deviceId)}{reference('Browser profile', observation!.profileRef)}{reference('Cross-signing identity', observation!.crossSigningMasterRef)}{conversation && reference('Room reference', conversation.roomId)}</dl><button ref={hideButton} type="button" onClick={() => { restoreShowButtonFocus.current = true; conceal(); }} className="mt-5 w-full border-2 border-cyan-300 px-3 py-2 font-black uppercase text-cyan-100 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-fuchsia-300">Hide rehearsal references</button></> : <button ref={showButton} type="button" onClick={reveal} disabled={!canReveal || visibility !== 'hidden'} aria-describedby="rehearsal-reference-privacy" className="mt-5 w-full border-2 border-cyan-300 bg-cyan-300 px-3 py-2 font-black uppercase text-zinc-950 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-fuchsia-300 disabled:cursor-not-allowed disabled:opacity-60">{visibility === 'loading' ? 'Loading rehearsal references…' : 'Show rehearsal references'}</button>}
-    {notice && <p role="status" aria-live="polite" aria-atomic="true" className="mt-3 text-sm font-bold text-amber-100">{notice}</p>}
+  return <section aria-labelledby="rehearsal-references-heading" className="border-2 border-line bg-surface-raised p-5">
+    <p className="font-mono text-xs font-bold tracking-[0.15em] text-brand-text">G2 REHEARSAL</p>
+    <h2 id="rehearsal-references-heading" className="mt-2 text-xl font-black uppercase text-ink">Local continuity references</h2>
+    <p id="rehearsal-reference-privacy" className="mt-3 border-l-4 border-warn-text pl-3 text-sm leading-6 text-warn-text">These are sensitive, linkable metadata—not credentials. Reveal them only for a local rehearsal, and hide them when finished.</p>
+    {shown ? <><dl className="mt-5 space-y-4">{reference('Account', observation!.userId)}{reference('Device', observation!.deviceId)}{reference('Browser profile', observation!.profileRef)}{reference('Cross-signing identity', observation!.crossSigningMasterRef)}{conversation && reference('Room reference', conversation.roomId)}</dl><button ref={hideButton} type="button" onClick={() => { restoreShowButtonFocus.current = true; conceal(); }} className="mt-5 w-full border-2 border-brand-text px-3 py-2 font-black uppercase text-brand-text focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text">Hide rehearsal references</button></> : <button ref={showButton} type="button" onClick={reveal} disabled={!canReveal || visibility !== 'hidden'} aria-describedby="rehearsal-reference-privacy" className="mt-5 w-full border-2 border-brand-text bg-brand-text px-3 py-2 font-black uppercase text-on-brand focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text disabled:cursor-not-allowed disabled:opacity-60">{visibility === 'loading' ? 'Loading rehearsal references…' : 'Show rehearsal references'}</button>}
+    {notice && <p role="status" aria-live="polite" aria-atomic="true" className="mt-3 text-sm font-bold text-warn-text">{notice}</p>}
   </section>;
 }
 
 export function ConversationList({ conversations, selectedRoomId, onSelect }: { readonly conversations: readonly DirectConversation[]; readonly selectedRoomId?: string; readonly onSelect: (conversation: DirectConversation) => void }) {
-  return <nav aria-labelledby="direct-lines-heading" className="border-2 border-zinc-700 bg-zinc-900 p-5">
-    <div className="flex items-baseline justify-between gap-3"><h2 id="direct-lines-heading" className="font-mono text-sm font-bold uppercase tracking-[0.12em]">Direct lines</h2><span className="font-mono text-xs text-lime-200">ONE PEER EACH</span></div>
-    {conversations.length === 0 ? <p className="mt-3 text-sm leading-6 text-zinc-300">No direct conversations are available in this tab.</p> : <ul className="mt-3 space-y-2">{conversations.map(conversation => <li key={conversation.roomId}><button type="button" onClick={() => onSelect(conversation)} aria-current={selectedRoomId === conversation.roomId ? 'page' : undefined} className={`w-full border-2 p-3 text-left ${selectedRoomId === conversation.roomId ? 'border-lime-300 bg-lime-300 text-zinc-950' : 'border-zinc-600 bg-zinc-950 text-white'} focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-fuchsia-300`}><bdi dir="ltr" className="block select-text break-all font-bold">{conversation.peerUserId}</bdi><span className="mt-1 block font-mono text-xs uppercase">{conversation.membership === 'joined' ? 'Joined direct line' : 'Verification-only line'}</span></button></li>)}</ul>}
+  return <nav aria-labelledby="direct-lines-heading" className="border-2 border-line bg-surface-raised p-5">
+    <div className="flex items-baseline justify-between gap-3"><h2 id="direct-lines-heading" className="font-mono text-sm font-bold uppercase tracking-[0.12em]">Direct lines</h2><span className="font-mono text-xs text-brand-text">ONE PEER EACH</span></div>
+    {conversations.length === 0 ? <p className="mt-3 text-sm leading-6 text-ink-muted">No direct conversations are available in this tab.</p> : <ul className="mt-3 space-y-2">{conversations.map(conversation => <li key={conversation.roomId}><button type="button" onClick={() => onSelect(conversation)} aria-current={selectedRoomId === conversation.roomId ? 'page' : undefined} className={`w-full border-2 p-3 text-left ${selectedRoomId === conversation.roomId ? 'border-brand-text border-l-8 bg-brand-tint text-ink' : 'border-line bg-surface text-ink'} focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text`}><bdi dir="ltr" className="block select-text break-all font-bold">{conversation.peerUserId}</bdi><span className="mt-1 block font-mono text-xs uppercase">{conversation.membership === 'joined' ? 'Joined direct line' : 'Verification-only line'}</span></button></li>)}</ul>}
   </nav>;
 }
 
@@ -379,32 +387,33 @@ export default function App({ runtime, identity }: { readonly runtime?: MatrixRu
   };
 
   return (
-    <main className="min-h-screen bg-zinc-950 px-4 py-5 text-zinc-100 selection:bg-fuchsia-300 selection:text-zinc-950 sm:px-8 sm:py-10">
+    <>
+    <AppHeader />
+    <main className="px-4 py-5 selection:bg-brand-tint selection:text-ink sm:px-8 sm:py-10">
       <div className="mx-auto max-w-6xl">
-        <header className="border-b-2 border-zinc-700 pb-5">
+        <div className="border-b-2 border-line pb-5">
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <p className="font-mono text-xs font-bold tracking-[0.2em] text-lime-200">SUBCULT // DSA SIGNAL</p>
-            <span className="border border-fuchsia-300 px-2 py-1 font-mono text-[10px] font-bold tracking-[0.14em] text-fuchsia-200">PRIVATE CHANNEL</span>
+            <span className="border border-brand-text px-2 py-1 font-mono text-[10px] font-bold tracking-[0.14em] text-brand-text">PRIVATE CHANNEL</span>
           </div>
           <div className="mt-8 grid gap-6 md:grid-cols-[1.4fr_0.6fr]">
             <div>
-              <h1 className="max-w-3xl text-4xl font-black uppercase leading-[0.9] tracking-[-0.055em] text-white sm:text-6xl">A secure line,<br /><span className="text-lime-300">owned by this tab.</span></h1>
-              <p className="mt-5 max-w-xl text-base leading-7 text-zinc-300">DSA Signal connects directly to Matrix Authentication Service and Synapse. Your encryption stays in this browser tab using persistent Rust end-to-end encryption.</p>
+              <h1 className="max-w-3xl text-3xl font-black uppercase leading-none tracking-tight text-ink sm:text-6xl">A secure line,<br /><span className="text-brand-text">owned by this tab.</span></h1>
+              <p className="mt-5 max-w-xl text-base leading-7 text-ink-muted">DSA Signal connects directly to Matrix Authentication Service and Synapse. Your encryption stays in this browser tab using persistent Rust end-to-end encryption.</p>
             </div>
-            <aside className="border-l-4 border-fuchsia-300 pl-4 text-sm leading-6 text-zinc-300">If a device, its storage, or its verification cannot be trusted yet, room actions remain blocked. That pause protects the people you are about to talk with.</aside>
+            <aside className="border-l-4 border-brand pl-4 text-sm leading-6 text-ink-muted">If a device, its storage, or its verification cannot be trusted yet, room actions remain blocked. That pause protects the people you are about to talk with.</aside>
           </div>
-        </header>
+        </div>
         <div className="mt-7 grid gap-6 xl:grid-cols-[0.85fr_1.15fr]">
           <div className="space-y-6">
             <SecurityState state={security} />
             {showSignIn && identityOutcome !== 'authenticated' && <IdentitySignIn identity={identity} outcome={identityOutcome} />}
-            {showSignIn && identityOutcome === 'authenticated' && <section className="border border-zinc-700 bg-zinc-900 p-5">
+            {showSignIn && identityOutcome === 'authenticated' && <section className="border border-line bg-surface-raised p-5">
               <h2 className="font-mono text-sm font-bold uppercase tracking-[0.12em]">Account access</h2>
-              <p className="mt-2 text-sm leading-6 text-zinc-300">Sign in directly with the secure service to restore this tab’s encrypted workspace.</p>
-              <button type="button" onClick={signIn} disabled={signingIn} className="mt-4 w-full border-2 border-lime-300 bg-lime-300 px-4 py-3 font-black uppercase text-zinc-950 hover:bg-lime-200 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-fuchsia-300 disabled:cursor-not-allowed disabled:opacity-60">{signingIn ? 'Opening sign-in…' : 'Sign in'}</button>
-              {signInNotice && <p role="status" aria-live="polite" aria-atomic="true" className="mt-3 text-sm font-bold text-fuchsia-200">{signInNotice}</p>}
+              <p className="mt-2 text-sm leading-6 text-ink-muted">Sign in directly with the secure service to restore this tab’s encrypted workspace.</p>
+              <button type="button" onClick={signIn} disabled={signingIn} className="mt-4 w-full border-2 border-brand-text bg-brand-text px-4 py-3 font-black uppercase text-on-brand hover:underline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text disabled:cursor-not-allowed disabled:opacity-60">{signingIn ? 'Opening sign-in…' : 'Sign in'}</button>
+              {signInNotice && <p role="status" aria-live="polite" aria-atomic="true" className="mt-3 text-sm font-bold text-danger-text">{signInNotice}</p>}
             </section>}
-            {canLogout && <button type="button" onClick={logout} disabled={loggingOut} className="w-full border-2 border-fuchsia-300 px-4 py-3 font-black uppercase text-fuchsia-200 disabled:opacity-60">{loggingOut ? 'Signing out…' : 'Sign out'}</button>}
+            {canLogout && <button type="button" onClick={logout} disabled={loggingOut} className="w-full border-2 border-ink px-4 py-3 font-black uppercase text-ink disabled:opacity-60">{loggingOut ? 'Signing out…' : 'Sign out'}</button>}
           </div>
           <div className="space-y-6">
             <RoomControls key={roomControlsAuthorityKey(runtime, security)} state={security} runtime={runtime} />
@@ -415,5 +424,6 @@ export default function App({ runtime, identity }: { readonly runtime?: MatrixRu
         </div>
       </div>
     </main>
+    </>
   );
 }
