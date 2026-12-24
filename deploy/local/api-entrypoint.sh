@@ -16,4 +16,10 @@ find "$restore_floor" -type f -exec chown node:node {} \; -exec chmod 0600 {} \;
 export OIDC_RESTORE_FLOOR_DIR="$restore_floor"
 password=$(cat /run/secrets/control-runtime-db-password)
 export DATABASE_URL="postgresql://${CONTROL_PLANE_RUNTIME_ROLE:-control_runtime}:${password}@control-db/${POSTGRES_DB:-control}"
-exec su node -s /bin/sh -c 'exec node dist/index.js'
+main=dist/index.js
+if [ "${1:-}" = refresh-policy ]; then
+  # The loader accepts only a file that its own user owns.
+  install -m 0600 -o node -g node "$2" "$private/policy.jws"
+  main="dist/refresh-policy-cli.js --file $private/policy.jws"
+fi
+exec su node -s /bin/sh -c "exec node $main"

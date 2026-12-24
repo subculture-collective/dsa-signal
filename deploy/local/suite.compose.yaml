@@ -7,6 +7,8 @@ services:
     environment:
       FOUNDATION_BASE_URL: https://app.slate.localtest.me:9443
       NODE_EXTRA_CA_CERTS: /run/slate/local-ca.crt
+      # The local Foundation reports its policy as provisional, never as official.
+      ALLOW_PROVISIONAL_AUTHORITY: test-only
     volumes:
       - ${SUITE_FOUNDATION_CA:?set by make suite-up}:/run/slate/local-ca.crt:ro
     # Foundation's gateway answers the *.slate.localtest.me names on this network.
@@ -16,6 +18,7 @@ services:
     build:
       args:
         VITE_FOUNDATION_BASE_URL: https://app.slate.localtest.me:9443
+        VITE_MEMBERSHIP_URL: ${VITE_MEMBERSHIP_URL:-}
     # Identity sign-in comes before the Matrix sign-in, so it does not wait for MAS.
     depends_on: !reset {}
 

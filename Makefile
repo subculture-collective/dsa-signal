@@ -2,8 +2,10 @@ SHELL := /usr/bin/env bash
 PNPM := npm exec --yes --package=pnpm@10.33.0 -- pnpm
 .DEFAULT_GOAL := help
 SUITE_DIR := secrets/suite
+# A folder with chat.env and policy.jws from a membership service; see docs/runbooks/matrix-local.md.
+SUITE_ISSUER ?=
 FOUNDATION_CA ?= $(or $(XDG_STATE_HOME),$(HOME)/.local/state)/dsa-slate/local-ca.crt
-SUITE := SUITE_FOUNDATION_CA='$(CURDIR)/$(SUITE_DIR)/foundation-ca.crt' docker compose -p dsa-signal-suite --env-file deploy/locks/images.env --env-file $(SUITE_DIR)/suite.env -f deploy/local/compose.yaml -f deploy/local/suite.compose.yaml --profile full
+SUITE := SUITE_FOUNDATION_CA='$(CURDIR)/$(SUITE_DIR)/foundation-ca.crt' docker compose -p dsa-signal-suite --env-file deploy/locks/images.env --env-file $(SUITE_DIR)/suite.env $(if $(SUITE_ISSUER),--env-file '$(SUITE_ISSUER)/chat.env') -f deploy/local/compose.yaml -f deploy/local/suite.compose.yaml --profile full
 
 .PHONY: help deps verify fmt lint test security-contract matrix-policy matrix-negative matrix-oauth-browser task9-local g2-encrypted-direct-chat build api-image web-image compose-config suite-up suite-test suite-down open-pilot-check
 
@@ -71,6 +73,7 @@ suite-up: ## Serve sign-in at https://chat.localhost:8443 against the local Foun
 	@$(MAKE) --no-print-directory $(SUITE_DIR)/suite.env
 	@install -m 0444 '$(FOUNDATION_CA)' $(SUITE_DIR)/foundation-ca.crt
 	$(SUITE) up -d --build --wait --force-recreate api web gateway
+	@test -z '$(SUITE_ISSUER)' || $(SUITE) run --rm -T --no-deps -v '$(SUITE_ISSUER)/policy.jws:/run/policy.jws:ro' api sh /usr/local/bin/local-api-entrypoint.sh refresh-policy /run/policy.jws
 	@echo "Sign in at https://chat.localhost:8443 as registry.test"
 
 suite-test: ## Sign in through a browser against the running suite stack
