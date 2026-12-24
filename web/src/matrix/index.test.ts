@@ -1,12 +1,13 @@
 import { expect, it, vi } from 'vitest';
 
-const fixture = vi.hoisted(() => { const refresh = Object.assign(vi.fn(), { quiesce: vi.fn(async () => {}) }); return { close: vi.fn(async () => {}), release: vi.fn(), storeClose: vi.fn(), clear: vi.fn<(locator: unknown) => Promise<boolean>>(async () => true), revoke: vi.fn<(...args: string[]) => Promise<void>>(async () => {}), open: vi.fn(), refresh, beforeRelease: undefined as undefined | (() => Promise<void>), calls: [] as string[] }; });
+const fixture = vi.hoisted(() => { const refresh = Object.assign(vi.fn(), { quiesce: vi.fn(async () => {}) }); return { close: vi.fn(async () => {}), release: vi.fn(), storeClose: vi.fn(), clear: vi.fn<(locator: unknown) => Promise<boolean>>(async () => true), revoke: vi.fn<(...args: string[]) => Promise<void>>(async () => {}), open: vi.fn(), refresh, beforeRelease: undefined as undefined | (() => Promise<void>), calls: [] as string[], kind: undefined as undefined | 'blocked' }; });
 vi.mock('../auth/session-store', () => ({ IndexedDbSessionStore: { open: fixture.open } }));
 vi.mock('../auth/matrix-oauth', () => ({ completeMatrixOAuth: vi.fn(), createTokenRefreshCoordinator: () => fixture.refresh, startMatrixOAuth: vi.fn() }));
 vi.mock('../auth/oauth-callback', () => ({ takeCapturedOAuthCallback: () => ({ kind: 'none' }) }));
+vi.mock('../crypto/crypto-database', () => ({ deleteCryptoDatabases: async () => { fixture.calls.push('delete keys'); } }));
 vi.mock('../crypto/crypto-owner', () => ({ CryptoOwnerCoordinator: class {}, browserCryptoOwnerDependencies: () => ({}) }));
 vi.mock('./internal/sdk', () => ({ createSdkBootstrapPort: () => ({ begin: () => ({}) }), createSdkOAuthPort: () => ({ revoke: fixture.revoke }), refreshSdkOAuth: vi.fn() }));
-vi.mock('./create-client', () => ({ MatrixStartupCoordinator: class { public start = async (_store: unknown, _locks: unknown, bootstrap: { begin: (session: object, signal: AbortSignal) => unknown }) => { const session = { profileId: 'a'.repeat(64), generation: 1, metadata: { revocationEndpoint: 'https://auth.localhost:8443/oauth2/revoke' }, clientId: 'client', refreshToken: 'refresh', accessToken: 'access' }; bootstrap.begin(session, new AbortController().signal); return { kind: 'runtime' as const, session, gateway: { start: async () => {}, stop: async () => {}, subscribeSecurityState: (listener: (state: 'ready') => void) => { listener('ready'); return () => {}; } }, beforeRelease: (fn: () => Promise<void>) => { fixture.beforeRelease = fn; }, close: async () => { fixture.calls.push('stop'); await fixture.close(); await fixture.beforeRelease?.(); fixture.calls.push('release'); fixture.release(); } }; }; public close = async () => { fixture.calls.push('stop'); await fixture.close(); await fixture.beforeRelease?.(); fixture.calls.push('release'); fixture.release(); }; } }));
+vi.mock('./create-client', () => ({ MatrixStartupCoordinator: class { public start = async (_store: unknown, _locks: unknown, bootstrap: { begin: (session: object, signal: AbortSignal) => unknown }) => { if (fixture.kind) return { kind: fixture.kind, close: async () => {} }; const session = { profileId: 'a'.repeat(64), generation: 1, metadata: { revocationEndpoint: 'https://auth.localhost:8443/oauth2/revoke' }, clientId: 'client', refreshToken: 'refresh', accessToken: 'access' }; bootstrap.begin(session, new AbortController().signal); return { kind: 'runtime' as const, session, gateway: { start: async () => {}, stop: async () => {}, subscribeSecurityState: (listener: (state: 'ready') => void) => { listener('ready'); return () => {}; } }, beforeRelease: (fn: () => Promise<void>) => { fixture.beforeRelease = fn; }, close: async () => { fixture.calls.push('stop'); await fixture.close(); await fixture.beforeRelease?.(); fixture.calls.push('release'); fixture.release(); } }; }; public close = async () => { fixture.calls.push('stop'); await fixture.close(); await fixture.beforeRelease?.(); fixture.calls.push('release'); fixture.release(); }; } }));
 
 import { createMatrixRuntime } from './index';
 
@@ -21,7 +22,7 @@ it('logout stops, revokes refresh then access, clears the exact locator, then re
   fixture.open.mockResolvedValue({ close: fixture.storeClose, getActiveProfile: async () => ({ profileId: 'a'.repeat(64), generation: 1 }), loadSession: async () => ({ profileId: 'a'.repeat(64), generation: 1, metadata: { revocationEndpoint: 'https://auth.localhost:8443/oauth2/revoke' }, clientId: 'client', refreshToken: 'refresh', accessToken: 'access' }), clearSessionAndAttemptsForLocator: async (locator: unknown) => { fixture.calls.push('clear'); return fixture.clear(locator); } });
   fixture.revoke.mockImplementation(async (_endpoint: string, _token: string, _client: string, hint: string) => { fixture.calls.push(`revoke:${hint}`); });
   const runtime = await createMatrixRuntime(); await runtime.startup; await Promise.all([runtime.logout(), runtime.logout()]);
-  expect(fixture.calls).toEqual(['stop', 'revoke:refresh_token', 'revoke:access_token', 'clear', 'release']);
+  expect(fixture.calls).toEqual(['stop', 'revoke:refresh_token', 'revoke:access_token', 'clear', 'delete keys', 'release']);
   expect(fixture.clear).toHaveBeenCalledWith({ profileId: 'a'.repeat(64), generation: 1 });
 });
 
@@ -31,7 +32,7 @@ it('continues logout after revocation failures but fails closed when stop fails'
   fixture.close.mockResolvedValueOnce(undefined);
   fixture.revoke.mockImplementation(async (_endpoint: string, _token: string, _client: string, hint: string) => { fixture.calls.push(`revoke:${hint}`); throw new Error('network'); });
   const runtime = await createMatrixRuntime(); await runtime.startup; await runtime.logout();
-  expect(fixture.calls).toEqual(['stop', 'revoke:refresh_token', 'revoke:access_token', 'clear', 'release']);
+  expect(fixture.calls).toEqual(['stop', 'revoke:refresh_token', 'revoke:access_token', 'clear', 'delete keys', 'release']);
 
   fixture.calls.length = 0; fixture.beforeRelease = undefined; fixture.revoke.mockClear(); fixture.clear.mockClear(); fixture.release.mockClear(); fixture.close.mockRejectedValueOnce(new Error('stop'));
   const failed = await createMatrixRuntime(); await failed.startup; await expect(failed.logout()).rejects.toThrow('stop');
@@ -45,4 +46,23 @@ it('retains a replacement session when the held-lock locator has changed', async
   const runtime = await createMatrixRuntime(); await runtime.startup;
   await expect(runtime.logout()).rejects.toThrow('logout locator drift');
   expect(fixture.revoke).not.toHaveBeenCalled(); expect(fixture.clear).not.toHaveBeenCalled(); expect(fixture.release).not.toHaveBeenCalled();
+});
+
+it('keeps one gateway object, so the screen does not subscribe again on every redraw', async () => {
+  fixture.open.mockResolvedValue({ close: fixture.storeClose });
+  const runtime = await createMatrixRuntime(); await runtime.startup;
+  expect(runtime.gateway).toBeDefined(); expect(runtime.gateway).toBe(runtime.gateway);
+});
+
+it('offers a new sign-in only when no session is stored, because it would replace the keys', async () => {
+  const stored = { getActiveProfile: async () => ({ profileId: 'a'.repeat(64), generation: 1 }), loadSession: async (): Promise<object | undefined> => ({}), getBootstrapDisposition: async () => ({ state: 'published' }) };
+  const startup = async (store: object) => { fixture.open.mockResolvedValue({ close: fixture.storeClose, ...stored, ...store }); return (await createMatrixRuntime()).startup; };
+  fixture.kind = 'blocked';
+  try {
+    await expect(startup({ getActiveProfile: async () => undefined })).resolves.toBe('blocked');
+    await expect(startup({ loadSession: async () => undefined })).resolves.toBe('blocked');
+    await expect(startup({})).resolves.toBe('failed');
+    await expect(startup({ getBootstrapDisposition: async () => ({ state: 'recovery-required' }) })).resolves.toBe('recovery-required');
+    await expect(startup({ getActiveProfile: async () => { throw new Error('storage'); } })).resolves.toBe('failed');
+  } finally { fixture.kind = undefined; }
 });

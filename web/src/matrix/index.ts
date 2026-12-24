@@ -4,6 +4,8 @@ export type {
   DirectConversationIdentity,
   DirectConversationListener,
   DirectConversationRequest,
+  DirectInvitation,
+  DirectInvitationListener,
   DirectTrustListener,
   DirectTrustState,
   DeviceTrustState,
@@ -35,6 +37,7 @@ import { IndexedDbSessionStore } from '../auth/session-store';
 import { completeMatrixOAuth, createTokenRefreshCoordinator, startMatrixOAuth, type TokenRefreshCoordinator } from '../auth/matrix-oauth';
 import { takeCapturedOAuthCallback } from '../auth/oauth-callback';
 import { CryptoOwnerCoordinator, browserCryptoOwnerDependencies } from '../crypto/crypto-owner';
+import { deleteCryptoDatabases } from '../crypto/crypto-database';
 import { MatrixStartupCoordinator, type ClientStartupResult } from './create-client';
 import { createSdkBootstrapPort, createSdkOAuthPort, refreshSdkOAuth } from './internal/sdk';
 import type { MatrixGateway } from './contract';
@@ -64,6 +67,16 @@ export async function createMatrixRuntime(): Promise<MatrixRuntime> {
     },
   };
   const startup: Promise<import('./contract').MatrixSecurityState> = callbackFailed ? Promise.resolve('blocked') : coordinator.start(store, locks, bootstrap).then<import('./contract').MatrixSecurityState>(value => { result = value; if (value.kind !== 'runtime') return value.kind === 'follower' ? 'follower' : 'blocked'; let security: import('./contract').MatrixSecurityState = 'blocked'; const gateway = value.gateway; if (!gateway) return security; const unsubscribe = gateway.subscribeSecurityState(next => { security = next; }); unsubscribe(); return security; }).catch(() => 'blocked');
+  // `blocked` offers a sign-in, and a new sign-in replaces this browser's keys.
+  // So it is reported only when no session is stored; any other failure is not.
+  const explained = startup.then(async (state): Promise<import('./contract').MatrixSecurityState> => {
+    if (state !== 'blocked') return state;
+    try {
+      const profile = await store.getActiveProfile();
+      if (!profile || !await store.loadSession(profile)) return 'blocked';
+      return (await store.getBootstrapDisposition({ profileId: profile.profileId })).state === 'recovery-required' ? 'recovery-required' : 'failed';
+    } catch { return 'failed'; }
+  });
   let logoutFlight: Promise<void> | undefined;
   const logout = (): Promise<void> => logoutFlight ??= (async () => {
     const runtime = result;
@@ -80,14 +93,16 @@ export async function createMatrixRuntime(): Promise<MatrixRuntime> {
       const revoke = async (token: string | undefined, hint: 'refresh_token' | 'access_token'): Promise<void> => { if (!token) return; try { await oauth.revoke(session.metadata.revocationEndpoint, token, session.clientId, hint); } catch { /* logout continues */ } };
       await revoke(session.refreshToken, 'refresh_token'); await revoke(session.accessToken, 'access_token');
       if (!await store.clearSessionAndAttemptsForLocator(locator)) throw new Error('logout session changed');
+      await deleteCryptoDatabases(locator.profileId);
     });
     await coordinator.close();
   })().catch(error => { logoutFlight = undefined; throw error; });
-  return { startup, get gateway() {
+  let publicGateway: MatrixGateway | undefined;
+  return { startup: explained, get gateway() {
     const runtime = result;
     if (runtime?.kind !== 'runtime' || !runtime.gateway) return undefined;
-    const gateway = runtime.gateway;
     // Public stop is the runtime-handle close, not the private SDK operation stop.
-    return { ...gateway, stop: () => runtime.close() };
+    // One stable object: the screen subscribes again whenever the gateway changes.
+    return publicGateway ??= { ...runtime.gateway, stop: () => runtime.close() };
   }, startSignIn: async () => { const destination = await startMatrixOAuth({ store, port: oauth }); window.location.assign(destination); }, logout, close: async () => { await coordinator.close(); store.close(); } };
 }

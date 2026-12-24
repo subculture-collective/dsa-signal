@@ -8,15 +8,15 @@ type ExactKeys<Value, Keys extends PropertyKey> = Exclude<keyof Value, Keys> ext
   : false;
 
 type GatewayKeysAreExact = Expect<ExactKeys<MatrixGateway,
-  'start' | 'stop' | 'subscribeSecurityState' | 'observeLocalIdentity' | 'createEncryptedRoom' | 'joinEncryptedRoom' |
-  'subscribeDirectConversations' | 'createDirectConversation' | 'joinDirectConversation' |
+  'localUserId' | 'start' | 'stop' | 'subscribeSecurityState' | 'observeLocalIdentity' | 'createEncryptedRoom' | 'joinEncryptedRoom' |
+  'subscribeDirectConversations' | 'subscribeDirectInvitations' | 'createDirectConversation' | 'joinDirectConversation' |
   'subscribeTimeline' | 'sendDirectText' | 'subscribeDirectTrust' | 'subscribeVerification' |
   'initiateSas' | 'acceptSas' | 'confirmSas' | 'mismatchSas' | 'cancelSas'>>;
 type GatewayIsNotAny = Expect<IsAny<MatrixGateway> extends false ? true : false>;
 type GatewayHasNoRawSdkEscapeHatches = Expect<Extract<keyof MatrixGateway,
   'getClient' | 'unwrap' | 'sendEvent' | 'sendMessage' | 'client' | 'room' | 'event'> extends never ? true : false>;
 type SecurityStatesAreExplicit = Expect<ExactKeys<Record<MatrixSecurityState, true>,
-  'starting' | 'follower' | 'unverified' | 'blocked' | 'ready' | 'failed' | 'stopped'>>;
+  'starting' | 'follower' | 'unverified' | 'blocked' | 'recovery-required' | 'ready' | 'failed' | 'stopped'>>;
 type SasPhasesAreExplicit = Expect<ExactKeys<Record<import('./contract').SasVerificationPhase, true>,
   'idle' | 'requested' | 'accepted' | 'ready' | 'started' | 'sas-shown' | 'confirming' | 'done' | 'cancelled' | 'failed'>>;
 type PublicValueExportsAreApproved = Expect<ExactKeys<typeof MatrixPublic, 'createMatrixRuntime'>>;

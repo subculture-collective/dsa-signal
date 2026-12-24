@@ -5,10 +5,11 @@ import { matchesSasWireContext, type CrossSigningBootstrapBinding, type IndexedD
 import type { ClientBootstrapOperation, ClientBootstrapPort } from '../create-client';
 import { beginCryptoBootstrap, type CryptoBootstrapPort } from '../../crypto/bootstrap-crypto';
 import { assessDirectSendReadiness, assessPostAdmission, assessPreJoinAdmission, buildEncryptedRoomCreateRequest, EncryptionPolicyEpoch, INVITE_JOIN_RULE, JOINED_HISTORY_VISIBILITY, MEGOLM_V1_AES_SHA2, type AuthoritativeDeviceKey, type DeviceEnumeration, type RoomStateEvent as PolicyRoomStateEvent } from '../encryption-policy';
-import type { CreateEncryptedRoomRequest, DirectConversation, DirectConversationIdentity, DirectConversationListener, DirectTrustListener, JoinEncryptedRoomRequest, MatrixGateway, MatrixRoomId, MatrixSecurityState, MatrixSecurityStateListener, TimelineListener, TimelineTextMessage, VerificationListener } from '../contract';
+import type { CreateEncryptedRoomRequest, DirectConversation, DirectConversationIdentity, DirectConversationListener, DirectInvitation, DirectInvitationListener, DirectTrustListener, JoinEncryptedRoomRequest, MatrixGateway, MatrixRoomId, MatrixSecurityState, MatrixSecurityStateListener, TimelineListener, TimelineTextMessage, VerificationListener } from '../contract';
 import type { MatrixOAuthPort } from '../../auth/matrix-oauth';
 import { ownedVerificationEnvelope, validateVerificationEnvelope } from '../verification-wire';
 import { reduceIncoming } from '../message-timeline';
+import { cryptoDatabasePrefix } from '../../crypto/crypto-database';
 import { parseMatrixDeviceId, parseMatrixUserId, parseSupportedDomainRoomId } from '../identifiers';
 import { canonicalProfileId } from '../../auth/canonical-profile';
 import { MATRIX_HOMESERVER, MATRIX_REDIRECT_URI } from '../../auth/matrix-topology';
@@ -296,7 +297,11 @@ const resolveCrossSigningDisposition = async (raw: ReturnType<typeof createClien
     const postQuery = await querySelf(raw, session.userId); const published = classifyPublic(postQuery, session.userId); const postLocal = await localState(crypto); const postStatus = await crypto.getCrossSigningStatus(); const postSsss = await ssssState(raw, postStatus.privateKeysInSecretStorage); const postDevices = rawDevices(postQuery, session, published.ids?.[1]); const postCurrent = postDevices?.find(device => device.id === session.deviceId); const postOwn = await crypto.getOwnDeviceKeys(); const postMatches = postCurrent !== undefined && postCurrent.ed25519 === postOwn.ed25519 && postCurrent.curve25519 === postOwn.curve25519;
     if (!madeRequest || published.state !== 'complete' || postLocal.state !== 'complete' || !postLocal.publicKeysOnDevice || !sameKeys(published.ids, postLocal.ids) || postSsss !== 'none' || !postMatches || !await verifyRawChain(postQuery, session) || !await trustedIdentity(crypto, session)) throw new Error('cross-signing-publish-mismatch');
     return (await store.compareAndSetBootstrapDisposition(disposition, 'published', binding))?.state === 'published' ? 'published' : 'recovery-required';
-  } catch { const current = await store.getBootstrapDisposition({ profileId: session.profileId }); if (current.state !== 'recovery-required') await store.compareAndSetBootstrapDisposition(current, 'recovery-required', binding); return 'recovery-required'; }
+  } catch (error) {
+    // Nothing was attempted yet, so a failed request says nothing about the keys. A later start looks again.
+    if (disposition.state !== 'pending-uia') throw error;
+    const current = await store.getBootstrapDisposition({ profileId: session.profileId }); if (current.state !== 'recovery-required') await store.compareAndSetBootstrapDisposition(current, 'recovery-required', binding); return 'recovery-required';
+  }
 };
 export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: string) => Promise<{ accessToken: string; refreshToken?: string; expiry: Date }>, dependencies: BootstrapDependencies): ClientBootstrapPort {
   return { begin(session: MatrixSession, signal: AbortSignal): ClientBootstrapOperation {
@@ -453,11 +458,11 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
     const trustedDevice = async (): Promise<boolean> => { if (unavailableTransport()) return false; const status = await crypto().getDeviceVerificationStatus(session.userId, session.deviceId); return !unavailableTransport() && bootstrapDisposition === 'published' && status !== null && status.crossSigningVerified && status.isVerified(); };
     // Assigned after the SDK-free conversation projection is created.  The
     // bootstrap listeners are installed first, so no unsafe event can race it.
-    let publishConversations: () => void = () => {};
+    let publishConversations: () => void = () => {}; let publishInvitations: () => void = () => {};
     let emergencyTerminalizeSas = async (): Promise<void> => {};
     let reconcileSync = async (state: SyncState): Promise<void> => { void state; };
     const port: CryptoBootstrapPort = {
-      installSyncListener: listener => { raw.on(ClientEvent.Sync, (current: SyncState, previous: SyncState | null, data) => { void previous; void data; if (unavailableTransport()) return; void reconcileSync(current).catch(() => undefined); try { listener(current as import('../../crypto/bootstrap-crypto').SyncState); } catch { /* subscriber */ } }); },
+      installSyncListener: listener => { raw.on(ClientEvent.Sync, (current: SyncState, previous: SyncState | null, data) => { void previous; void data; if (unavailableTransport()) return; void reconcileSync(current).catch(() => undefined); publishInvitations(); try { listener(current as import('../../crypto/bootstrap-crypto').SyncState); } catch { /* subscriber */ } }); },
       installTerminalListener: listener => { raw.on(ClientEvent.Sync, (current: SyncState) => { if (current === SyncState.Stopped) listener(); }); raw.on(HttpApiEvent.SessionLoggedOut, listener); },
       installRoomListener: listener => { // A member event that changes no membership is only a new name or picture.
         raw.on(RoomStateEvent.Events, (event?: MatrixEvent) => { if (unavailableTransport()) return; if (event?.getType?.() !== 'm.room.member') lineChanged(event); try { listener(); } catch { /* subscriber */ } void cancelCurrentSas(); publishConversations(); trustListeners.forEach((entry, key) => { revokeTrust(key); publishTrust(entry.identity); }); }); }, installMembershipListener: listener => { raw.on(RoomMemberEvent.Membership, (event?: MatrixEvent) => { if (unavailableTransport()) return; lineChanged(event); try { listener(); } catch { /* subscriber */ } void cancelCurrentSas(); publishConversations(); trustListeners.forEach((entry, key) => { revokeTrust(key); publishTrust(entry.identity); }); }); },
@@ -468,7 +473,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
       // Matrix JS SDK v42 directly performs authenticated /keys/query; no cache or force flag.
       configureSignedDeviceIsolation: async () => { if (stopped()) throw new Error('stopped'); bootstrapDisposition = await resolveCrossSigningDisposition(raw, crypto(), session, dependencies.store, dependencies.querySelf ?? ((client, user) => client.downloadKeysForUsers([user])), dependencies.verifyRawChain ?? verifyAuthoritativeRawChain); if (stopped() || bootstrapDisposition !== 'published') throw new Error('cross-signing-recovery-required'); crypto().setDeviceIsolationMode(new OnlySignedDevicesIsolationMode()); }, startClient: async () => { if (stopped()) return; await dependencies.store.rebaseUnresolvedOutbox({ profileId: session.profileId }); if (stopped()) return; const unresolved = await dependencies.store.listUnresolvedTextOutboxRecords({ profileId: session.profileId }, MAX_ATTEMPTS + 1); if (unresolved.length > MAX_ATTEMPTS) { poisonTransport(); throw new Error('recovered-outbox-over-capacity'); } for (const record of unresolved) { if (!allocateAttemptSlot(record.transactionId)) { poisonTransport(); throw new Error('recovered-outbox-over-capacity'); } recoveredOutbox.set(record.transactionId, record); } if (!stopped()) raw.startClient(); }, stopClient: async () => { abort(); await drainSasDurableWork(); await emergencyTerminalizeSas(); await drainSasDurableWork(); await drainQueues(); await raw.stopClient(); signal.removeEventListener('abort', abort); },
     };
-    const operation = beginCryptoBootstrap(port, { cryptoDatabasePrefix: `dsa-signal:${session.profileId}`, syncReadyTimeoutMs: 30_000, policyEpoch: epoch, evaluatePostSyncPolicy: async () => await trustedDevice() ? 'ready' : 'unverified', onStateChange: value => transition(value) });
+    const operation = beginCryptoBootstrap(port, { cryptoDatabasePrefix: cryptoDatabasePrefix(session.profileId), syncReadyTimeoutMs: 30_000, policyEpoch: epoch, evaluatePostSyncPolicy: async () => await trustedDevice() ? 'ready' : 'unverified', onStateChange: value => transition(value) });
     const post = async (room: Room) => {
       const targetMembers = await room.getEncryptionTargetMembers(); const joined = new Map<string, RoomMember>();
       for (const member of targetMembers) { if (member.membership !== 'join' || joined.has(member.userId)) unavailable(); joined.set(member.userId, member); }
@@ -479,7 +484,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
     };
     // Keep all SDK-shaped values in this closure.  In particular, listeners only
     // ever receive fresh application-owned DTOs, never Room/Event references.
-    const conversationListeners = new Set<DirectConversationListener>();
+    const conversationListeners = new Set<DirectConversationListener>(); const invitationListeners = new Set<DirectInvitationListener>();
     /** Once a room has been admitted to any direct surface, plaintext is fatal
      * even if later membership/policy drift makes `direct()` reject it. */
     const trackedDirectRooms = new Set<string>();
@@ -492,7 +497,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
     /** The last owned DTO is sufficient to revoke readiness without exposing SDK data. */
     const lastTrust = new Map<string, import('../contract').DirectTrustState>();
     const verificationListeners = new Map<string, { readonly identity: DirectConversationIdentity; readonly listeners: Set<VerificationListener> }>();
-    type Attempt = { readonly body: string; readonly bodyHash: string; readonly peer: string; readonly identity: DirectConversationIdentity; readonly timestamp: number; generation?: number; eventId?: string; localEvent?: MatrixEvent; indeterminate: boolean; synced: boolean };
+    type Attempt = { readonly body: string; readonly bodyHash: string; readonly peer: string; readonly identity: DirectConversationIdentity; readonly timestamp: number; generation?: number; eventId?: string; localEvent?: MatrixEvent; indeterminate: boolean; synced: boolean; /** Refused before transport, so there is no SDK copy to resend. */ unsent?: boolean };
     const attempts = new Map<string, Attempt>();
     const recoveredOutbox = new Map<string, Awaited<ReturnType<typeof dependencies.store.getTextOutboxRecord>>>();
     const MAX_ATTEMPTS = 256;
@@ -986,6 +991,21 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
     /** Confirming makes both sides publish signatures, so a proof can be overtaken
      * or read an older key list. Prove the newest view again for a while; a proof
      * is never reused across a change. */
+    /** The last proof before a send must hold for one unchanged epoch. Key events
+     * arrive in bursts, for example right after a verification, so an overtaken
+     * proof is repeated for a while. A refused proof or a changed room ends it. */
+    const settledSendProof = async (request: DirectConversationIdentity, room: Room): Promise<{ readonly conversation: DirectConversation; readonly epoch: number } | undefined> => {
+      const deadline = roomClock.now() + ROOM_STATE_STABILIZATION_TIMEOUT_MS;
+      for (;;) {
+        const started = epoch.value;
+        const conversation = await direct(room, request.peerUserId).catch(() => undefined);
+        const proof = await freshDirectTrust(request.roomId, request.peerUserId);
+        if (unavailableTransport() || request.roomEpoch !== lineEpoch(request.roomId) || !hasRequiredRoomState(room) || room.getMyMembership() !== 'join') return undefined;
+        if (epoch.value === started) return proof.allowed && proof.epoch === started && conversation?.membership === 'joined' && conversation.peerUserId === request.peerUserId && conversation.roomEpoch === request.roomEpoch ? { conversation, epoch: started } : undefined;
+        if (roomClock.now() >= deadline) return undefined;
+        await roomClock.sleep(TRUST_PROOF_POLL_MS);
+      }
+    };
     const provePeerTrust = async (active: ActiveSas): Promise<TrustSnapshot | undefined> => {
       const deadline = roomClock.now() + ROOM_STATE_STABILIZATION_TIMEOUT_MS;
       for (;;) {
@@ -1224,13 +1244,26 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         for (const listener of trustListeners.get(value)?.listeners ?? []) { try { listener(dto); } catch { /* subscriber */ } }
       }
     };
+    const rooms = (): readonly Room[] => (raw as unknown as { getRooms?: () => readonly Room[] }).getRooms?.() ?? [];
+    const joinable = (room: Room): boolean => room.getMyMembership() === 'invite' && assessPreJoinAdmission({ membership: { userId: session.userId, membership: 'invite' }, strippedState: state(room) }).allowed;
+    let publishedInvitations = '[]';
+    const invitations = (): readonly DirectInvitation[] => Object.freeze(rooms().filter(joinable).flatMap(room => {
+      const id = parseSupportedDomainRoomId(room.roomId); const inviter = parseMatrixUserId(room.getMember(session.userId)?.events.member?.getSender());
+      return id && inviter && inviter !== session.userId ? [Object.freeze({ roomId: id, inviterUserId: inviter })] : [];
+    }));
+    publishInvitations = (): void => {
+      if (unavailableTransport()) return;
+      const next = invitations(); const key = JSON.stringify(next);
+      if (key === publishedInvitations) return;
+      publishedInvitations = key; for (const listener of invitationListeners) { try { listener(next); } catch { /* isolated */ } }
+    };
     let conversationPublication = 0;
     publishConversations = (): void => {
       if (unavailableTransport()) return;
+      publishInvitations();
       const publication = ++conversationPublication;
       const publicationEpoch = epoch.value;
-      const rooms = (raw as unknown as { getRooms?: () => readonly Room[] }).getRooms?.() ?? [];
-      void Promise.all(rooms.map(value => direct(value, undefined).catch(() => undefined))).then(values => {
+      void Promise.all(rooms().map(value => direct(value, undefined).catch(() => undefined))).then(values => {
         const safe = values.filter((value): value is DirectConversation => value !== undefined);
         if (unavailableTransport() || publication !== conversationPublication || publicationEpoch !== epoch.value) return; for (const listener of conversationListeners) { try { listener(Object.freeze([...safe])); } catch { /* isolated */ } }
       });
@@ -1249,8 +1282,8 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
     };
     const joinRoom = async (request: JoinEncryptedRoomRequest): Promise<MatrixRoomId> => {
       if (unavailableTransport()) unavailable();
-      const requestedRoomId = roomId(request.roomId); const invited = raw.getRoom(requestedRoomId); const membership = invited?.getMyMembership();
-      if (!invited || membership !== 'invite' || !assessPreJoinAdmission({ membership: { userId: session.userId, membership }, strippedState: state(invited) }).allowed) unavailable();
+      const requestedRoomId = roomId(request.roomId); const invited = raw.getRoom(requestedRoomId);
+      if (!invited || !joinable(invited)) unavailable();
       const joined = await admitted(() => raw.joinRoom(requestedRoomId));
       const id = roomId(joined.roomId); if (id !== requestedRoomId) unavailable();
       return id;
@@ -1273,7 +1306,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         await roomClock.sleep(ROOM_STATE_STABILIZATION_POLL_MS);
       }
     };
-    const gateway: MatrixGateway = { start: async () => { await readiness; }, stop: () => operation.stop(), subscribeSecurityState: listener => { listeners.add(listener); listener(security); return () => listeners.delete(listener); },
+    const gateway: MatrixGateway = { localUserId: userId(session.userId), start: async () => { await readiness; }, stop: () => operation.stop(), subscribeSecurityState: listener => { listeners.add(listener); listener(security); return () => listeners.delete(listener); },
       observeLocalIdentity: async () => {
         try {
           const profileId = canonicalProfileIdFormat(session.profileId);
@@ -1296,8 +1329,10 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
       createEncryptedRoom: async request => finishStrictAdmission(await createRoom(request)),
       joinEncryptedRoom: async request => finishStrictAdmission(await joinRoom(request)),
       subscribeDirectConversations: listener => { conversationListeners.add(listener); publishConversations(); return () => conversationListeners.delete(listener); },
+      subscribeDirectInvitations: listener => { invitationListeners.add(listener); if (!unavailableTransport()) listener(invitations()); return () => invitationListeners.delete(listener); },
       createDirectConversation: async request => {
         if (request.peerUserId === userId(session.userId)) unavailable();
+        await raw.getProfileInfo(request.peerUserId); // Refuses an unknown name; the server would invite it silently.
         return openDirect(await createRoom({ name: 'Private conversation', invitees: [request.peerUserId] }), request.peerUserId);
       },
       joinDirectConversation: async request => openDirect(await joinRoom(request), undefined),
@@ -1320,13 +1355,10 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         const bytes = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(request.body)));
         const bodyHash = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
         const room = raw.getRoom(request.roomId); if (!room) return unavailable();
-        let conversation: DirectConversation;
-        try { conversation = await direct(room, request.peerUserId); } catch { return unavailable(); }
-        const admissionEpoch = epoch.value;
-        const proof = await freshDirectTrust(request.roomId, request.peerUserId);
-        if (conversation.membership !== 'joined' || conversation.peerUserId !== request.peerUserId || conversation.roomEpoch !== request.roomEpoch || !proof.allowed || unavailableTransport() || epoch.value !== admissionEpoch || proof.epoch !== admissionEpoch) return unavailable();
+        const proof = await settledSendProof(request, room); if (!proof) return unavailable();
+        const conversation = proof.conversation; let admissionEpoch = proof.epoch;
         const existing = await dependencies.store.getTextOutboxRecord({ profileId: session.profileId }, request.transactionId);
-        if (stopped() || epoch.value !== admissionEpoch) return unavailable();
+        if (stopped()) return unavailable();
         const oldAttempt = attempts.get(request.transactionId); let generation: number; let retry = false; let retryEvent: MatrixEvent | undefined;
         if (existing) {
           if (existing.roomId !== request.roomId || existing.bodyHash !== bodyHash) return unavailable();
@@ -1342,10 +1374,10 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
           }
           // Re-prove before consuming the one retry.  Consumption is the final
           // durable await before the raw call below.
-          if (oldAttempt && !oldAttempt.localEvent) return unavailable();
+          if (oldAttempt && !oldAttempt.localEvent && !oldAttempt.unsent) return unavailable();
           if (!oldAttempt && !recoveredOutbox.has(request.transactionId)) return unavailable();
-          const secondProof = await freshDirectTrust(request.roomId, request.peerUserId);
-          if (stopped() || !secondProof.allowed || secondProof.epoch !== admissionEpoch || epoch.value !== admissionEpoch || !hasRequiredRoomState(room) || room.getMyMembership() !== 'join') return unavailable();
+          const secondProof = await settledSendProof(request, room); if (!secondProof) return unavailable();
+          admissionEpoch = secondProof.epoch;
           const authorized = await dependencies.store.consumeOutboxRetry({ profileId: session.profileId }, request.transactionId, bodyHash, existing.generation);
           if (!authorized) return unavailable(); generation = authorized.record.generation; retry = true;
           retryEvent = oldAttempt?.localEvent;
@@ -1363,10 +1395,9 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
             return unavailable();
           }
         } else {
-          if (stopped() || epoch.value !== admissionEpoch) return unavailable();
           const initial = { profileId: session.profileId, transactionId: request.transactionId, roomId: request.roomId, bodyHash, retryConsumed: false, state: 'local-pending' as const, indeterminate: false };
           const created = await dependencies.store.createInitialTextOutboxRecord(initial);
-          if (!created || stopped() || epoch.value !== admissionEpoch) {
+          if (!created || stopped()) {
             if (created) try { await enqueueTransaction(request.transactionId, async () => { await dependencies.store.markOutboxIndeterminate({ profileId: session.profileId }, request.transactionId, created.generation); }); } catch { poisonTransport(); }
             return unavailable();
           }
@@ -1384,12 +1415,13 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
           // Initial rows need a second proof after durable creation. Retries
           // already completed that proof before their consume CAS.
           if (!retry) {
-            const secondProof = await freshDirectTrust(request.roomId, request.peerUserId);
-            if (stopped() || !secondProof.allowed || secondProof.epoch !== admissionEpoch || epoch.value !== admissionEpoch || !hasRequiredRoomState(room) || room.getMyMembership() !== 'join') {
+            const secondProof = await settledSendProof(request, room);
+            if (secondProof) admissionEpoch = secondProof.epoch;
+            else {
               try {
                 let marked: TextOutboxRecord | undefined; if (!stopped()) await enqueueTransaction(request.transactionId, async () => { marked = await dependencies.store.markOutboxIndeterminate({ profileId: session.profileId }, request.transactionId, generation); });
                 if (!marked) throw new Error('outbox-mark-unavailable');
-                attempt.indeterminate = true;
+                attempt.indeterminate = true; attempt.unsent = true;
                 putTimeline(request.roomId, { identity: attempt.identity, localId: request.transactionId, peerUserId: request.peerUserId, timestamp: attempt.timestamp, direction: 'outgoing', transactionId: request.transactionId, delivery: 'local-pending', plaintext: request.body, indeterminate: true });
               } catch { poisonTransport(); }
               return unavailable();

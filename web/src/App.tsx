@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MutableRefObject } from 'react';
 import { ConversationView, type PendingTextAttempt } from './features/conversations/ConversationView';
-import type { DirectConversation, LocalIdentityObservation, MatrixRuntime, MatrixSecurityState } from './matrix';
-import { parseMatrixUserId, parseSupportedDomainRoomId } from './matrix/identifiers';
+import type { DirectConversation, DirectInvitation, LocalIdentityObservation, MatrixRuntime, MatrixSecurityState, MatrixUserId } from './matrix';
+import { chatName, completeMatrixUserId } from './matrix/identifiers';
 import type { IdentityOutcome, IdentitySignInPort } from './auth/identity-handoff';
 import { AppHeader } from './suite';
 
@@ -38,13 +38,14 @@ export function applyPendingAttemptCas(
 }
 
 const stateCopy: Record<MatrixSecurityState, { label: string; title: string; detail: string }> = {
-  starting: { label: 'STARTING', title: 'Securing this tab', detail: 'Checking this tab’s secure storage and encryption workspace before room actions are available.' },
-  blocked: { label: 'SIGNED OUT / BLOCKED', title: 'Sign in to continue', detail: 'Sign in is needed, or this device’s secure storage needs attention. Room actions stay blocked until the secure setup is complete.' },
-  follower: { label: 'FOLLOWER', title: 'Encryption is active in another tab', detail: 'Another tab securely owns encryption for this profile. This tab stays read-only and cannot make room changes.' },
-  unverified: { label: 'UNVERIFIED', title: 'Verify this device first', detail: 'Your device or its secure storage has not cleared the safety check. Verify it before creating or joining rooms.' },
-  ready: { label: 'READY', title: 'Secure room setup available', detail: 'This tab owns persistent encryption and is ready to create or join an encrypted private room.' },
-  stopped: { label: 'STOPPED', title: 'Secure session stopped', detail: 'The secure session is no longer running. Refresh or sign in again before taking room actions.' },
-  failed: { label: 'FAILED', title: 'Secure setup could not continue', detail: 'The secure session could not be completed. Try signing in again before taking room actions.' },
+  starting: { label: 'Starting', title: 'Getting ready', detail: 'Checking the encryption keys in this browser.' },
+  blocked: { label: 'Signed out', title: 'Sign in to chat', detail: 'Chat is for members. You confirm your membership when you sign in.' },
+  'recovery-required': { label: 'No keys', title: 'This browser does not have your keys', detail: 'Your encryption keys exist only in the browser where you first set up chat. If you still have that browser, use chat there. If you signed out there or its data is gone, this account cannot use chat for now.' },
+  follower: { label: 'Other tab', title: 'Chat is open in another tab', detail: 'Chat runs in one tab at a time. Continue there, or close that tab and reload this page.' },
+  unverified: { label: 'Checking', title: 'Checking this browser', detail: 'Chat is making sure that the keys in this browser are yours. You can write when it is done.' },
+  ready: { label: 'Ready', title: 'Chat is ready', detail: 'Your encryption keys are in this browser. Keep using this browser for chat.' },
+  stopped: { label: 'Stopped', title: 'Chat stopped', detail: 'Chat is no longer running in this tab. Reload this page to continue.' },
+  failed: { label: 'Stopped', title: 'Chat stopped', detail: 'Chat could not start, or it stopped to protect your messages. Check your connection and reload this page. You are still signed in.' },
 };
 
 const tone = {
@@ -56,7 +57,8 @@ const tone = {
 
 const stateTone: Record<MatrixSecurityState, { panel: string; badge: string }> = {
   starting: tone.warn,
-  blocked: tone.danger,
+  blocked: tone.neutral,
+  'recovery-required': tone.danger,
   follower: tone.neutral,
   unverified: tone.warn,
   ready: tone.ok,
@@ -90,7 +92,7 @@ export function IdentitySignIn({ identity, outcome }: { readonly identity?: Iden
     event.preventDefault();
     if (!identity || checking || starting) return;
     const trimmed = handle.trim();
-    if (!trimmed) { setNotice('Enter your DSA handle to continue.'); return; }
+    if (!trimmed) { setNotice('Enter your DSA handle.'); return; }
     setStarting(true);
     setNotice('');
     void beginSingleFlight(flight, () => identity.start(trimmed), () => {
@@ -101,8 +103,8 @@ export function IdentitySignIn({ identity, outcome }: { readonly identity?: Iden
   const message = notice || (outcome === 'failed' ? 'Sign-in could not be completed. Please try again.' : '');
   return (
     <section aria-labelledby="identity-heading" className="border border-line bg-surface-raised p-5">
-      <h2 id="identity-heading" className="font-mono text-sm font-bold uppercase tracking-[0.12em]">Account access</h2>
-      <p className="mt-2 text-sm leading-6 text-ink-muted">Sign in with your DSA account first. You will confirm it on the DSA site and come back here to restore this tab’s encrypted workspace.</p>
+      <h2 id="identity-heading" className="font-mono text-sm font-bold uppercase tracking-[0.12em]">Sign in</h2>
+      <p className="mt-2 text-sm leading-6 text-ink-muted">Sign in with your DSA account. You confirm it on the DSA site and then come back here.</p>
       <form onSubmit={start} className="mt-4 space-y-3">
         <label className="block text-sm font-bold" htmlFor="dsa-handle">DSA handle
           <input id="dsa-handle" value={handle} onChange={event => setHandle(event.target.value)} disabled={checking || starting} autoCapitalize="off" autoComplete="username" spellCheck={false} className="mt-1 block w-full border-2 border-line bg-surface px-3 py-2 text-base text-ink disabled:cursor-not-allowed disabled:opacity-60" />
@@ -122,116 +124,90 @@ export function SecurityState({ state }: { readonly state: MatrixSecurityState }
     <section aria-labelledby="security-heading" className={`border-2 bg-surface p-5 ${tone.panel} sm:p-6`}>
       <p role="status" aria-atomic="true" className="sr-only">{copy.label}: {copy.title}. {copy.detail}</p>
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="font-mono text-xs font-bold tracking-[0.16em] text-brand-text">SECURITY STATE</p>
-          <h2 id="security-heading" className="mt-2 text-2xl font-black uppercase tracking-tight text-ink">{copy.title}</h2>
-        </div>
-        <span className={`border px-2 py-1 font-mono text-xs font-black tracking-[0.12em] ${tone.badge}`}>{copy.label}</span>
+        <h2 id="security-heading" className="text-2xl font-black uppercase tracking-tight text-ink">{copy.title}</h2>
+        <span className={`border px-2 py-1 font-mono text-xs font-black uppercase tracking-[0.12em] ${tone.badge}`}>{copy.label}</span>
       </div>
       <p className="mt-4 max-w-2xl text-sm leading-6 text-ink">{copy.detail}</p>
     </section>
   );
 }
 
-export function RoomControls({ state, runtime }: { readonly state: MatrixSecurityState; readonly runtime?: MatrixRuntime }) {
-  return <RoomControlsAuthority key={roomControlsAuthorityKey(runtime, state)} state={state} runtime={runtime} />;
+export function RoomControls({ state, runtime, invitations = [] }: { readonly state: MatrixSecurityState; readonly runtime?: MatrixRuntime; readonly invitations?: readonly DirectInvitation[] }) {
+  return <RoomControlsAuthority key={roomControlsAuthorityKey(runtime, state)} state={state} runtime={runtime} invitations={invitations} />;
 }
 
 /** A changed runtime or security authority remounts this local, mutable form state. */
-function RoomControlsAuthority({ state, runtime }: { readonly state: MatrixSecurityState; readonly runtime?: MatrixRuntime }) {
+function RoomControlsAuthority({ state, runtime, invitations }: { readonly state: MatrixSecurityState; readonly runtime?: MatrixRuntime; readonly invitations: readonly DirectInvitation[] }) {
   const [peer, setPeer] = useState('');
-  const [roomId, setRoomId] = useState('');
   const [operation, setOperation] = useState<RoomOperation>();
   const [notice, setNotice] = useState('');
-  const ready = state === 'ready' && Boolean(runtime?.gateway);
+  const gateway = state === 'ready' ? runtime?.gateway : undefined;
+  if (!gateway) return null;
   const busy = Boolean(operation);
 
   const createRoom = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!ready || operation) return;
-    const peerUserId = parseMatrixUserId(peer.trim());
-    if (!peerUserId) {
-      setNotice('Add one peer before creating a direct conversation.');
+    if (operation) return;
+    const peerUserId = completeMatrixUserId(peer.trim(), gateway.localUserId);
+    if (!peerUserId || peerUserId === gateway.localUserId) {
+      setNotice('Enter the chat name of one other person.');
       return;
     }
     setOperation('create');
     setNotice('');
     try {
-      await runtime!.gateway!.createDirectConversation({ peerUserId });
-      setNotice('Direct conversation created.');
+      await gateway.createDirectConversation({ peerUserId });
+      setNotice('Invitation sent.');
       setPeer('');
     } catch {
-      setNotice('The direct conversation could not be created. Check the peer and try again.');
+      setNotice('The conversation could not be started. Check the chat name and try again.');
     } finally {
       setOperation(undefined);
     }
   };
 
-  const joinRoom = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!ready || operation) return;
-    const requestedRoomId = parseSupportedDomainRoomId(roomId.trim());
-    if (!requestedRoomId) {
-      setNotice('Add a Matrix room ID before joining a room.');
-      return;
-    }
+  const joinRoom = async ({ roomId }: DirectInvitation) => {
+    if (operation) return;
     setOperation('join');
     setNotice('');
     try {
-      const joined = await runtime!.gateway!.joinDirectConversation({ roomId: requestedRoomId });
-      if (joined.roomId !== requestedRoomId) throw new Error('room mismatch');
-      setNotice('Direct conversation joined.');
-      setRoomId('');
+      const joined = await gateway.joinDirectConversation({ roomId });
+      if (joined.roomId !== roomId) throw new Error('room mismatch');
+      setNotice('You joined the conversation.');
     } catch {
-      setNotice('The direct conversation could not be joined. Check the Matrix room ID and try again.');
+      setNotice('The conversation could not be joined. Try again.');
     } finally {
       setOperation(undefined);
     }
   };
 
-  if (!ready) {
-    return (
-      <section aria-labelledby="room-actions-heading" className="border border-line bg-surface-raised p-5">
-        <h2 id="room-actions-heading" className="font-mono text-sm font-bold uppercase tracking-[0.12em] text-ink">Direct conversation actions locked</h2>
-        <p className="mt-2 text-sm leading-6 text-ink-muted">Create and join controls appear only after this tab has a verified, persistent encryption workspace.</p>
-      </section>
-    );
-  }
-
   return (
     <section aria-labelledby="room-actions-heading" className="border-2 border-ink bg-surface p-5 shadow-[6px_6px_0_0_var(--brand-tint)] sm:p-6">
-      <div className="flex flex-wrap items-baseline justify-between gap-4">
-        <h2 id="room-actions-heading" className="text-xl font-black uppercase">One-peer direct setup</h2>
-        <span className="font-mono text-xs font-bold">TASK 9</span>
-      </div>
-      <p className="mt-2 text-sm leading-6 text-ink-muted">Create or join one encrypted, exact-two-person line. Groups are not supported here.</p>
-      <div className="mt-5 grid gap-5 lg:grid-cols-2">
-        <form onSubmit={createRoom} className="space-y-3 border-2 border-line p-4">
-          <h3 className="font-bold uppercase">Create direct conversation</h3>
-          <label className="block text-sm font-bold" htmlFor="direct-peer">One peer
-            <input id="direct-peer" value={peer} onChange={event => setPeer(event.target.value)} disabled={busy} autoCapitalize="off" autoComplete="off" spellCheck={false} className="mt-1 block w-full border-2 border-line bg-surface px-3 py-2 text-base disabled:cursor-not-allowed disabled:opacity-60" />
-          </label>
-          <button type="submit" disabled={busy} className="w-full border-2 border-brand-text bg-brand-text px-3 py-2 font-black uppercase text-on-brand hover:underline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text disabled:cursor-not-allowed disabled:opacity-60">{operation === 'create' ? 'Creating…' : 'Create direct conversation'}</button>
-        </form>
-        <form onSubmit={joinRoom} className="space-y-3 border-2 border-line p-4">
-          <h3 className="font-bold uppercase">Join direct conversation</h3>
-          <label className="block text-sm font-bold" htmlFor="room-id">Matrix room ID
-            <input id="room-id" value={roomId} onChange={event => setRoomId(event.target.value)} disabled={busy} autoCapitalize="off" autoComplete="off" spellCheck={false} aria-describedby="room-id-help" className="mt-1 block w-full border-2 border-line bg-surface px-3 py-2 text-base disabled:cursor-not-allowed disabled:opacity-60" />
-          </label>
-          <p id="room-id-help" className="text-sm leading-5 text-ink-muted">Use the Matrix room ID for a one-peer direct room only.</p>
-          <button type="submit" disabled={busy} className="w-full border-2 border-brand-text bg-brand-tint px-3 py-2 font-black uppercase text-brand-text hover:underline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text disabled:cursor-not-allowed disabled:opacity-60">{operation === 'join' ? 'Joining…' : 'Join direct conversation'}</button>
-        </form>
-      </div>
+      {invitations.length > 0 && <section aria-labelledby="invitations-heading" className="mb-6">
+        <h2 id="invitations-heading" className="text-xl font-black uppercase">Invitations</h2>
+        <ul className="mt-3 space-y-2">{invitations.map(invitation => <li key={invitation.roomId} className="flex flex-wrap items-center justify-between gap-3 border-2 border-line p-3">
+          <span className="text-sm"><bdi dir="ltr" className="select-text break-all font-bold">{chatName(invitation.inviterUserId, gateway.localUserId)}</bdi> wants to talk with you.</span>
+          <button type="button" onClick={() => void joinRoom(invitation)} disabled={busy} aria-label={`Join ${chatName(invitation.inviterUserId, gateway.localUserId)}`} className="border-2 border-brand-text bg-brand-text px-3 py-2 font-black uppercase text-on-brand hover:underline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text disabled:cursor-not-allowed disabled:opacity-60">{operation === 'join' ? 'Joining…' : 'Join'}</button>
+        </li>)}</ul>
+      </section>}
+      <h2 id="room-actions-heading" className="text-xl font-black uppercase">New conversation</h2>
+      <p className="mt-2 text-sm leading-6 text-ink-muted">Write to one other member. Your own chat name is <bdi dir="ltr" className="select-all font-bold text-ink">{chatName(gateway.localUserId, gateway.localUserId)}</bdi>. Give it to people who want to write to you.</p>
+      <form onSubmit={createRoom} className="mt-4 flex flex-wrap items-end gap-3">
+        <label className="block min-w-48 flex-1 text-sm font-bold" htmlFor="direct-peer">Their chat name
+          <input id="direct-peer" value={peer} onChange={event => setPeer(event.target.value)} disabled={busy} autoCapitalize="off" autoComplete="off" spellCheck={false} className="mt-1 block w-full border-2 border-line bg-surface px-3 py-2 text-base disabled:cursor-not-allowed disabled:opacity-60" />
+        </label>
+        <button type="submit" disabled={busy} className="border-2 border-brand-text bg-brand-text px-3 py-2 font-black uppercase text-on-brand hover:underline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text disabled:cursor-not-allowed disabled:opacity-60">{operation === 'create' ? 'Inviting…' : 'Invite'}</button>
+      </form>
       {notice && <p role="status" aria-live="polite" aria-atomic="true" className="mt-4 border-l-4 border-ink pl-3 text-sm font-bold">{notice}</p>}
     </section>
   );
 }
 
-type RehearsalReferenceState = 'hidden' | 'loading' | 'shown';
+type TechnicalDetailsState = 'hidden' | 'loading' | 'shown';
 
 /** Sensitive local continuity metadata is intentionally ephemeral and opt-in. */
-export function RehearsalReferences({ state, runtime, conversation }: { readonly state: MatrixSecurityState; readonly runtime?: MatrixRuntime; readonly conversation?: DirectConversation }) {
-  const [visibility, setVisibility] = useState<RehearsalReferenceState>('hidden');
+export function TechnicalDetails({ state, runtime, conversation }: { readonly state: MatrixSecurityState; readonly runtime?: MatrixRuntime; readonly conversation?: DirectConversation }) {
+  const [visibility, setVisibility] = useState<TechnicalDetailsState>('hidden');
   const [observation, setObservation] = useState<LocalIdentityObservation>();
   const [notice, setNotice] = useState('');
   const generation = useRef(0);
@@ -274,7 +250,7 @@ export function RehearsalReferences({ state, runtime, conversation }: { readonly
       if (generation.current !== requestGeneration) return;
       setObservation(undefined);
       setVisibility('hidden');
-      setNotice('Rehearsal references could not be shown. Try again only when you intend to view this metadata.');
+      setNotice('The technical details could not be shown. Try again.');
     });
   };
 
@@ -292,19 +268,18 @@ export function RehearsalReferences({ state, runtime, conversation }: { readonly
     restoreShowButtonFocus.current = false;
     showButton.current?.focus();
   }, [shown, visibility]);
-  return <section aria-labelledby="rehearsal-references-heading" className="border-2 border-line bg-surface-raised p-5">
-    <p className="font-mono text-xs font-bold tracking-[0.15em] text-brand-text">G2 REHEARSAL</p>
-    <h2 id="rehearsal-references-heading" className="mt-2 text-xl font-black uppercase text-ink">Local continuity references</h2>
-    <p id="rehearsal-reference-privacy" className="mt-3 border-l-4 border-warn-text pl-3 text-sm leading-6 text-warn-text">These are sensitive, linkable metadata—not credentials. Reveal them only for a local rehearsal, and hide them when finished.</p>
-    {shown ? <><dl className="mt-5 space-y-4">{reference('Account', observation!.userId)}{reference('Device', observation!.deviceId)}{reference('Browser profile', observation!.profileRef)}{reference('Cross-signing identity', observation!.crossSigningMasterRef)}{conversation && reference('Room reference', conversation.roomId)}</dl><button ref={hideButton} type="button" onClick={() => { restoreShowButtonFocus.current = true; conceal(); }} className="mt-5 w-full border-2 border-brand-text px-3 py-2 font-black uppercase text-brand-text focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text">Hide rehearsal references</button></> : <button ref={showButton} type="button" onClick={reveal} disabled={!canReveal || visibility !== 'hidden'} aria-describedby="rehearsal-reference-privacy" className="mt-5 w-full border-2 border-brand-text bg-brand-text px-3 py-2 font-black uppercase text-on-brand focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text disabled:cursor-not-allowed disabled:opacity-60">{visibility === 'loading' ? 'Loading rehearsal references…' : 'Show rehearsal references'}</button>}
+  return <section aria-labelledby="technical-details-heading" className="border-2 border-line bg-surface-raised p-5">
+    <h2 id="technical-details-heading" className="font-mono text-sm font-bold uppercase tracking-[0.12em] text-ink">Technical details</h2>
+    <p id="technical-details-privacy" className="mt-3 border-l-4 border-warn-text pl-3 text-sm leading-6 text-warn-text">These values identify your account and this browser. Show them only to someone who helps you with chat, and hide them afterwards.</p>
+    {shown ? <><dl className="mt-5 space-y-4">{reference('Account', observation!.userId)}{reference('Device', observation!.deviceId)}{reference('Browser profile', observation!.profileRef)}{reference('Cross-signing identity', observation!.crossSigningMasterRef)}{conversation && reference('Room reference', conversation.roomId)}</dl><button ref={hideButton} type="button" onClick={() => { restoreShowButtonFocus.current = true; conceal(); }} className="mt-5 w-full border-2 border-brand-text px-3 py-2 font-black uppercase text-brand-text focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text">Hide technical details</button></> : <button ref={showButton} type="button" onClick={reveal} disabled={!canReveal || visibility !== 'hidden'} aria-describedby="technical-details-privacy" className="mt-5 w-full border-2 border-brand-text bg-brand-text px-3 py-2 font-black uppercase text-on-brand focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text disabled:cursor-not-allowed disabled:opacity-60">{visibility === 'loading' ? 'Loading rehearsal references…' : 'Show technical details'}</button>}
     {notice && <p role="status" aria-live="polite" aria-atomic="true" className="mt-3 text-sm font-bold text-warn-text">{notice}</p>}
   </section>;
 }
 
-export function ConversationList({ conversations, selectedRoomId, onSelect }: { readonly conversations: readonly DirectConversation[]; readonly selectedRoomId?: string; readonly onSelect: (conversation: DirectConversation) => void }) {
-  return <nav aria-labelledby="direct-lines-heading" className="border-2 border-line bg-surface-raised p-5">
-    <div className="flex items-baseline justify-between gap-3"><h2 id="direct-lines-heading" className="font-mono text-sm font-bold uppercase tracking-[0.12em]">Direct lines</h2><span className="font-mono text-xs text-brand-text">ONE PEER EACH</span></div>
-    {conversations.length === 0 ? <p className="mt-3 text-sm leading-6 text-ink-muted">No direct conversations are available in this tab.</p> : <ul className="mt-3 space-y-2">{conversations.map(conversation => <li key={conversation.roomId}><button type="button" onClick={() => onSelect(conversation)} aria-current={selectedRoomId === conversation.roomId ? 'page' : undefined} className={`w-full border-2 p-3 text-left ${selectedRoomId === conversation.roomId ? 'border-brand-text border-l-8 bg-brand-tint text-ink' : 'border-line bg-surface text-ink'} focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text`}><bdi dir="ltr" className="block select-text break-all font-bold">{conversation.peerUserId}</bdi><span className="mt-1 block font-mono text-xs uppercase">{conversation.membership === 'joined' ? 'Joined direct line' : 'Verification-only line'}</span></button></li>)}</ul>}
+export function ConversationList({ conversations, localUserId, selectedRoomId, onSelect }: { readonly conversations: readonly DirectConversation[]; readonly localUserId: MatrixUserId; readonly selectedRoomId?: string; readonly onSelect: (conversation: DirectConversation) => void }) {
+  return <nav aria-labelledby="conversations-heading" className="border-2 border-line bg-surface-raised p-5">
+    <h2 id="conversations-heading" className="font-mono text-sm font-bold uppercase tracking-[0.12em]">Conversations</h2>
+    {conversations.length === 0 ? <p className="mt-3 text-sm leading-6 text-ink-muted">No conversations yet.</p> : <ul className="mt-3 space-y-2">{conversations.map(conversation => <li key={conversation.roomId}><button type="button" onClick={() => onSelect(conversation)} aria-current={selectedRoomId === conversation.roomId ? 'page' : undefined} className={`w-full border-2 p-3 text-left ${selectedRoomId === conversation.roomId ? 'border-brand-text border-l-8 bg-brand-tint text-ink' : 'border-line bg-surface text-ink'} focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text`}><bdi dir="ltr" className="block select-text break-all font-bold">{chatName(conversation.peerUserId, localUserId)}</bdi>{conversation.membership !== 'joined' && <span className="mt-1 block text-xs">Invited, has not joined yet</span>}</button></li>)}</ul>}
   </nav>;
 }
 
@@ -317,8 +292,10 @@ export default function App({ runtime, identity }: { readonly runtime?: MatrixRu
   const [signingIn, setSigningIn] = useState(false);
   const [signInNotice, setSignInNotice] = useState('');
   const [loggingOut, setLoggingOut] = useState(false);
+  const [confirmingLogout, setConfirmingLogout] = useState(false);
   const [conversations, setConversations] = useState<readonly DirectConversation[]>([]);
   const [selected, setSelected] = useState<DirectConversation>();
+  const [invitations, setInvitations] = useState<readonly DirectInvitation[]>([]);
   // Attempts stay in memory only and their full room/peer/epoch identity is the key.
   // A bounded retained attempt can never be read by a later incarnation of the line.
   const [pendingAttempts, setRawPendingAttempts] = useState<ReadonlyMap<string, PendingTextAttempt>>(new Map());
@@ -356,7 +333,9 @@ export default function App({ runtime, identity }: { readonly runtime?: MatrixRu
         // and refuse actions meanwhile. Clear the screen only if that proof does
         // not arrive, so a passing event does not discard half-typed text.
         if (next === 'unverified' && shown === 'ready') { reproof ??= setTimeout(() => show(next), REPROOF_GRACE_MS); return; }
-        clearTimeout(reproof); reproof = undefined; show(next);
+        // The gateway blocks itself when it sees something unsafe. The session is
+        // still stored, and signing in again would replace this browser's keys.
+        clearTimeout(reproof); reproof = undefined; show(next === 'blocked' ? 'failed' : next);
       });
     }).catch(() => { if (subscribed) setSecurity('failed'); });
     return () => { subscribed = false; clearTimeout(reproof); unsubscribe?.(); };
@@ -382,6 +361,12 @@ export default function App({ runtime, identity }: { readonly runtime?: MatrixRu
     } catch { setConversations([]); setSelected(undefined); replacePendingAttempts(new Map()); return; }
   }, [runtime, security]);
 
+  useEffect(() => {
+    if (security !== 'ready' || !runtime?.gateway) return;
+    const stop = runtime.gateway.subscribeDirectInvitations(setInvitations);
+    return () => { stop(); setInvitations([]); };
+  }, [runtime, security]);
+
   const signIn = () => {
     if (!runtime || signingIn || security === 'starting') return;
     setSigningIn(true);
@@ -391,11 +376,12 @@ export default function App({ runtime, identity }: { readonly runtime?: MatrixRu
       setSignInNotice('Sign-in could not be started. Please try again.');
     });
   };
-  const showSignIn = security === 'blocked' || security === 'failed' || security === 'stopped';
+  const showSignIn = security === 'blocked' || security === 'recovery-required';
+  const showReload = security === 'failed' || security === 'stopped' || security === 'follower';
   const canLogout = Boolean(runtime) && (security === 'ready' || security === 'unverified');
   const logout = () => {
     if (!runtime || !canLogout || loggingOut) return;
-    setLoggingOut(true);
+    setLoggingOut(true); setConfirmingLogout(false);
     void runtime.logout().then(() => setSecurity('blocked')).catch(() => setSignInNotice('Sign-out could not be completed.')).finally(() => setLoggingOut(false));
   };
 
@@ -405,33 +391,33 @@ export default function App({ runtime, identity }: { readonly runtime?: MatrixRu
     <main className="px-4 py-5 selection:bg-brand-tint selection:text-ink sm:px-8 sm:py-10">
       <div className="mx-auto max-w-6xl">
         <div className="border-b-2 border-line pb-5">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <span className="border border-brand-text px-2 py-1 font-mono text-[10px] font-bold tracking-[0.14em] text-brand-text">PRIVATE CHANNEL</span>
-          </div>
-          <div className="mt-8 grid gap-6 md:grid-cols-[1.4fr_0.6fr]">
-            <div>
-              <h1 className="max-w-3xl text-3xl font-black uppercase leading-none tracking-tight text-ink sm:text-6xl">A secure line,<br /><span className="text-brand-text">owned by this tab.</span></h1>
-              <p className="mt-5 max-w-xl text-base leading-7 text-ink-muted">DSA Signal connects directly to Matrix Authentication Service and Synapse. Your encryption stays in this browser tab using persistent Rust end-to-end encryption.</p>
-            </div>
-            <aside className="border-l-4 border-brand pl-4 text-sm leading-6 text-ink-muted">If a device, its storage, or its verification cannot be trusted yet, room actions remain blocked. That pause protects the people you are about to talk with.</aside>
-          </div>
+          <h1 className="text-3xl font-black uppercase leading-none tracking-tight text-ink sm:text-5xl">Chat</h1>
+          <p className="mt-4 max-w-2xl text-base leading-7 text-ink-muted">Private conversations between two members. Messages are encrypted in your browser, so the server cannot read them. It can see who you write to, and when.</p>
         </div>
         <div className="mt-7 grid gap-6 xl:grid-cols-[0.85fr_1.15fr]">
           <div className="space-y-6">
             <SecurityState state={security} />
             {showSignIn && identityOutcome !== 'authenticated' && <IdentitySignIn identity={identity} outcome={identityOutcome} />}
             {showSignIn && identityOutcome === 'authenticated' && <section className="border border-line bg-surface-raised p-5">
-              <h2 className="font-mono text-sm font-bold uppercase tracking-[0.12em]">Account access</h2>
-              <p className="mt-2 text-sm leading-6 text-ink-muted">Sign in directly with the secure service to restore this tab’s encrypted workspace.</p>
+              <h2 className="font-mono text-sm font-bold uppercase tracking-[0.12em]">One more step</h2>
+              <p className="mt-2 text-sm leading-6 text-ink-muted">Your membership is confirmed. Sign in directly with the secure service that carries the messages.</p>
               <button type="button" onClick={signIn} disabled={signingIn} className="mt-4 w-full border-2 border-brand-text bg-brand-text px-4 py-3 font-black uppercase text-on-brand hover:underline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text disabled:cursor-not-allowed disabled:opacity-60">{signingIn ? 'Opening sign-in…' : 'Sign in'}</button>
               {signInNotice && <p role="status" aria-live="polite" aria-atomic="true" className="mt-3 text-sm font-bold text-danger-text">{signInNotice}</p>}
             </section>}
-            {canLogout && <button type="button" onClick={logout} disabled={loggingOut} className="w-full border-2 border-ink px-4 py-3 font-black uppercase text-ink disabled:opacity-60">{loggingOut ? 'Signing out…' : 'Sign out'}</button>}
+            {showReload && <button type="button" onClick={() => window.location.reload()} className="w-full border-2 border-brand-text bg-brand-text px-4 py-3 font-black uppercase text-on-brand hover:underline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-brand-text">Reload</button>}
+            <RoomControls key={roomControlsAuthorityKey(runtime, security)} state={security} runtime={runtime} invitations={invitations} />
+            {canLogout && !confirmingLogout && <button type="button" onClick={() => setConfirmingLogout(true)} disabled={loggingOut} className="w-full border-2 border-ink px-4 py-3 font-black uppercase text-ink disabled:opacity-60">{loggingOut ? 'Signing out…' : 'Sign out'}</button>}
+            {canLogout && confirmingLogout && <section role="alert" className="border-2 border-danger-text bg-danger-tint p-5 text-sm leading-6 text-ink">
+              <p><strong>Signing out deletes your encryption keys from this browser.</strong> You cannot read your messages again, and this account cannot use chat for now. To stop for today, close the tab instead.</p>
+              <div className="mt-4 flex flex-wrap gap-3">
+                <button type="button" onClick={() => setConfirmingLogout(false)} className="border-2 border-ink bg-surface px-3 py-2 font-black uppercase text-ink">Stay signed in</button>
+                <button type="button" onClick={logout} className="border-2 border-danger-text px-3 py-2 font-black uppercase text-danger-text">Sign out anyway</button>
+              </div>
+            </section>}
+            {security === 'ready' && !loggingOut && <TechnicalDetails key={`references:${selected ? conversationIdentity(selected) : 'no-selection'}`} state={security} runtime={runtime} conversation={selected} />}
           </div>
           <div className="space-y-6">
-            <RoomControls key={roomControlsAuthorityKey(runtime, security)} state={security} runtime={runtime} />
-            {security === 'ready' && <ConversationList conversations={conversations} selectedRoomId={selected?.roomId} onSelect={setSelected} />}
-            {security === 'ready' && !loggingOut && <RehearsalReferences key={`references:${selected ? conversationIdentity(selected) : 'no-selection'}`} state={security} runtime={runtime} conversation={selected} />}
+            {security === 'ready' && runtime?.gateway && <ConversationList conversations={conversations} localUserId={runtime.gateway.localUserId} selectedRoomId={selected?.roomId} onSelect={setSelected} />}
             {security === 'ready' && selected && runtime?.gateway && <ConversationView key={`conversation:${conversationIdentity(selected)}`} conversation={selected} gateway={runtime.gateway} pendingAttempt={pendingAttempts.get(attemptIdentity(selected))} onPendingAttempt={settlePendingAttempt} />}
           </div>
         </div>

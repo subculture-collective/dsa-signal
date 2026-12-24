@@ -27,6 +27,12 @@ export const parseMatrixUserId = (value: unknown): MatrixUserId | undefined => {
   return match && serverName(match[2]) ? value as MatrixUserId : undefined;
 };
 
+const serverPart = (value: MatrixUserId): string => value.slice(value.indexOf(':'));
+/** Completes a chat name that was typed without its server. */
+export const completeMatrixUserId = (value: string, localUserId: MatrixUserId): MatrixUserId | undefined => parseMatrixUserId(value.includes(':') ? value : `@${value.replace(/^@/, '')}${serverPart(localUserId)}`);
+/** Shows a person on the own server without the server's name. */
+export const chatName = (value: MatrixUserId, localUserId: MatrixUserId): string => serverPart(value) === serverPart(localUserId) ? value.slice(0, value.indexOf(':')) : value;
+
 /** Opaque Matrix device IDs use the SDK's UTF-16-unit admission rule. */
 export const parseMatrixDeviceId = (value: unknown): import('./contract').MatrixDeviceId | undefined => {
   if (typeof value !== 'string' || value.length === 0 || value.length > 255) return undefined;

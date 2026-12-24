@@ -24,7 +24,7 @@ For any other Compose command, use `deploy/staging/compose.sh`, for example `dep
 
 - `https://<chat>/_gateway/health` answers `ok`.
 - `https://<matrix>/_matrix/federation/v1/version`, `/_matrix/key/v2/server` and `/_synapse/admin/v1/server_version` answer 404.
-- A test member signs in, goes through the membership service and the Matrix sign-in, and sees "Secure room setup available".
+- A test member signs in, goes through the membership service and the Matrix sign-in, and sees "Chat is ready".
 
 ## Back up
 
