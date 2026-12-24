@@ -13,7 +13,8 @@ export interface PolicyTransaction { query<T extends Record<string, unknown> = R
 export interface PolicyDatabase { connect(): Promise<PolicyTransaction & { release(error?: Error): void }>; }
 export type EnvelopeKey = Readonly<{ id: string; key: Uint8Array }>;
 export type KeyRing = Readonly<{ active: EnvelopeKey; keys: readonly EnvelopeKey[] }>;
-export type PolicyProvenance = Readonly<{ uri: string; cid: string; repoDid: string; repoRev: string; sequence: number; observedAt: string; status: 'verified'; authority: Readonly<{ status: 'official'; policyUri: string; policyVersion: string; rootDid: string; evaluatedAt: string }> }>;
+type AuthorityStatus = 'official' | 'provisional';
+export type PolicyProvenance = Readonly<{ uri: string; cid: string; repoDid: string; repoRev: string; sequence: number; observedAt: string; status: 'verified'; authority: Readonly<{ status: AuthorityStatus; policyUri: string; policyVersion: string; rootDid: string; evaluatedAt: string }> }>;
 /** Exact stored signed-policy digest; callers must not substitute a version. */
 export type LoadedPolicy = Readonly<{ snapshotId: string; snapshotDigest: Uint8Array; policy: IssuerPolicy }>;
 
@@ -36,26 +37,26 @@ function keyBytes(key: EnvelopeKey): Buffer { if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0
 function wipe(...buffers: (Uint8Array | undefined)[]): void { for (const buffer of buffers) buffer?.fill(0); }
 function decisionSeconds(value: Date): number { if (!(value instanceof Date) || !Number.isFinite(value.getTime())) unavailable(); return Math.floor(value.getTime() / 1000); }
 
-function validateFlattened(value: unknown, policy: IssuerPolicy): PolicyProvenance {
+function validateFlattened(value: unknown, policy: IssuerPolicy, allowProvisional: boolean): PolicyProvenance {
   const record = obj(value); exactKeys(record, ['uri', 'cid', 'repoDid', 'repoRev', 'sequence', 'observedAt', 'status', 'authority']);
   const authority = obj(own(record, 'authority')); exactKeys(authority, ['status', 'policyUri', 'policyVersion', 'rootDid', 'evaluatedAt']);
-  const selected: PolicyProvenance = { uri: own(record, 'uri') as string, cid: ascii(own(record, 'cid'), 1, 128), repoDid: own(record, 'repoDid') as string, repoRev: ascii(own(record, 'repoRev'), 1, 64), sequence: own(record, 'sequence') as number, observedAt: rfc3339(own(record, 'observedAt')), status: own(record, 'status') as 'verified', authority: { status: own(authority, 'status') as 'official', policyUri: own(authority, 'policyUri') as string, policyVersion: own(authority, 'policyVersion') as string, rootDid: own(authority, 'rootDid') as string, evaluatedAt: rfc3339(own(authority, 'evaluatedAt')) } };
-  if (selected.uri !== policy.policyUri || selected.repoDid !== policy.rootDid || selected.status !== 'verified' || !Number.isSafeInteger(selected.sequence) || selected.sequence < 0 || selected.authority.status !== 'official' || selected.authority.policyUri !== policy.policyUri || selected.authority.policyVersion !== policy.policyVersion || selected.authority.rootDid !== policy.rootDid) unavailable();
+  const selected: PolicyProvenance = { uri: own(record, 'uri') as string, cid: ascii(own(record, 'cid'), 1, 128), repoDid: own(record, 'repoDid') as string, repoRev: ascii(own(record, 'repoRev'), 1, 64), sequence: own(record, 'sequence') as number, observedAt: rfc3339(own(record, 'observedAt')), status: own(record, 'status') as 'verified', authority: { status: own(authority, 'status') as AuthorityStatus, policyUri: own(authority, 'policyUri') as string, policyVersion: own(authority, 'policyVersion') as string, rootDid: own(authority, 'rootDid') as string, evaluatedAt: rfc3339(own(authority, 'evaluatedAt')) } };
+  if (selected.uri !== policy.policyUri || selected.repoDid !== policy.rootDid || selected.status !== 'verified' || !Number.isSafeInteger(selected.sequence) || selected.sequence < 0 || (selected.authority.status !== 'official' && !(allowProvisional && selected.authority.status === 'provisional')) || selected.authority.policyUri !== policy.policyUri || selected.authority.policyVersion !== policy.policyVersion || selected.authority.rootDid !== policy.rootDid) unavailable();
   return selected;
 }
 
 /** Discards non-contract Foundation fields and verifies both source and selected provenance URIs. */
-export function selectProvenance(response: unknown, policy: IssuerPolicy): PolicyProvenance {
+export function selectProvenance(response: unknown, policy: IssuerPolicy, allowProvisional = false): PolicyProvenance {
   const source = obj(response); if (Object.hasOwn(source, 'deletedAt')) unavailable();
   if (own(source, 'uri') !== policy.policyUri) unavailable();
   const provenance = obj(own(source, 'provenance')); const authority = obj(own(source, 'authority'));
-  const selected = validateFlattened({ uri: own(provenance, 'uri'), cid: own(provenance, 'cid'), repoDid: own(provenance, 'repoDid'), repoRev: own(provenance, 'repoRev'), sequence: own(provenance, 'sequence'), observedAt: own(provenance, 'observedAt'), status: own(provenance, 'status'), authority: { status: own(authority, 'status'), policyUri: own(authority, 'policyUri'), policyVersion: own(authority, 'policyVersion'), rootDid: own(authority, 'rootDid'), evaluatedAt: own(authority, 'evaluatedAt') } }, policy);
+  const selected = validateFlattened({ uri: own(provenance, 'uri'), cid: own(provenance, 'cid'), repoDid: own(provenance, 'repoDid'), repoRev: own(provenance, 'repoRev'), sequence: own(provenance, 'sequence'), observedAt: own(provenance, 'observedAt'), status: own(provenance, 'status'), authority: { status: own(authority, 'status'), policyUri: own(authority, 'policyUri'), policyVersion: own(authority, 'policyVersion'), rootDid: own(authority, 'rootDid'), evaluatedAt: own(authority, 'evaluatedAt') } }, policy, allowProvisional);
   if (selected.uri !== policy.policyUri) unavailable();
   return selected;
 }
 
 export class PolicyRefreshService {
-  constructor(private readonly database: PolicyDatabase, private readonly foundation: FoundationService, private readonly roots: Readonly<Record<string, PublicJwk>>, private readonly expectedVersion: string, private readonly envelopeKeys: KeyRing, private readonly maxStaleness: number = 86_400, private readonly minimumIssuedAt: number = 0) {}
+  constructor(private readonly database: PolicyDatabase, private readonly foundation: FoundationService, private readonly roots: Readonly<Record<string, PublicJwk>>, private readonly expectedVersion: string, private readonly envelopeKeys: KeyRing, private readonly maxStaleness: number = 86_400, private readonly minimumIssuedAt: number = 0, private readonly allowProvisional: boolean = false) {}
   private key(id: string): EnvelopeKey { const result = this.envelopeKeys.keys.find(item => item.id === id); if (!result) unavailable(); return result; }
   async refresh(compact: string): Promise<string> {
     const client = await this.database.connect(); let releaseError: Error | undefined; let commitAttempted = false;
@@ -66,7 +67,7 @@ export class PolicyRefreshService {
       if (policy.issuedAt < this.minimumIssuedAt) unavailable();
       const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 5_000);
       let provenance: PolicyProvenance;
-      try { provenance = selectProvenance(await this.foundation.resolveAuthority({ uri: policy.policyUri, depth: 16 }, { signal: controller.signal }), policy); } catch { unavailable(); } finally { clearTimeout(timer); }
+      try { provenance = selectProvenance(await this.foundation.resolveAuthority({ uri: policy.policyUri, depth: 16 }, { signal: controller.signal }), policy, this.allowProvisional); } catch { unavailable(); } finally { clearTimeout(timer); }
       await client.query('BEGIN');
       await acquireRuntimeWriteFence(client);
       // A fresh activation clock intentionally revalidates refresh-time state after the network call.
@@ -101,7 +102,7 @@ export class PolicyRefreshService {
       const decipher = createDecipheriv('aes-256-gcm', key, active.nonce); decipher.setAAD(associated); decipher.setAuthTag(ciphertext.subarray(-16)); plain = Buffer.concat([decipher.update(ciphertext.subarray(0, -16)), decipher.final()]);
       const stored = obj(parseStrictJson(plain)); if (Object.keys(stored).sort().join(',') !== 'compact,provenance' || typeof stored.compact !== 'string') unavailable();
       const digest = createHash('sha256').update(Buffer.from(stored.compact, 'utf8')).digest(); if (!Buffer.from(active.digest).equals(digest)) unavailable();
-      const policy = await verifyIssuerPolicy(stored.compact, this.roots, this.expectedVersion, decisionSeconds(decision), this.maxStaleness); if (policy.issuedAt < this.minimumIssuedAt) unavailable(); validateFlattened(stored.provenance, policy);
+      const policy = await verifyIssuerPolicy(stored.compact, this.roots, this.expectedVersion, decisionSeconds(decision), this.maxStaleness); if (policy.issuedAt < this.minimumIssuedAt) unavailable(); validateFlattened(stored.provenance, policy, this.allowProvisional);
       return { snapshotId: active.snapshot_id, snapshotDigest: new Uint8Array(active.digest), policy };
     } catch { unavailable(); } finally { wipe(key, ciphertext, plain, associated); }
   }

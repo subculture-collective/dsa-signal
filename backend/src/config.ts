@@ -19,7 +19,7 @@ export type Config = Readonly<{
   CHALLENGE_KEY_RING: KeyRing; SESSION_BINDING_KEY_RING: KeyRing; JTI_KEY_RING: KeyRing;
   OIDC_ADAPTER_KEY_RING: KeyRing; OIDC_INDEX_KEY_RING: KeyRing; REVOCATION_EVIDENCE_KEY_RING: KeyRing;
   IDEMPOTENCY_KEY_RING: KeyRing; REQUEST_FINGERPRINT_KEY_RING: KeyRing; ROOT_DIDS: readonly string[];
-  AUTHORITY_POLICY_VERSION: string; POLICY_MAX_STALENESS_SECONDS: number; ROOT_PUBLIC_JWKS: Readonly<Record<string, Readonly<{ kty: 'EC'; crv: 'P-256'; x: string; y: string }>>>;
+  AUTHORITY_POLICY_VERSION: string; ALLOW_PROVISIONAL_AUTHORITY: boolean; POLICY_MAX_STALENESS_SECONDS: number; ROOT_PUBLIC_JWKS: Readonly<Record<string, Readonly<{ kty: 'EC'; crv: 'P-256'; x: string; y: string }>>>;
 }>;
 export type MigrationConfig = Readonly<{ MIGRATION_DATABASE_URL: string; CONTROL_PLANE_RUNTIME_ROLE: string; CONTROL_PLANE_RETENTION_ROLE: string; CONTROL_PLANE_REVOCATION_ROLE: string; REVOCATION_EVIDENCE_KEY_IDS: readonly string[] }>;
 
@@ -68,6 +68,8 @@ export function getConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (env.MAS_REDIRECT_URIS !== undefined) throw new Error('Legacy MAS_REDIRECT_URIS is not supported');
   const appEnv = z.enum(['test', 'development', 'production']).default('development').safeParse(env.APP_ENV);
   if (!appEnv.success) throw new Error('Invalid APP_ENV');
+  // The Foundation's temporary namespace never reports `official`, so only a test stack may accept less.
+  if (env.ALLOW_PROVISIONAL_AUTHORITY !== undefined && (appEnv.data === 'production' || env.ALLOW_PROVISIONAL_AUTHORITY !== 'test-only')) throw new Error('Invalid ALLOW_PROVISIONAL_AUTHORITY');
   const test = appEnv.data === 'test';
   const required = (name: string, fallback?: string): string => {
     const value = env[name] ?? (test ? fallback : undefined);
@@ -121,7 +123,7 @@ export function getConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!floorDirectory.startsWith('/') || floorDirectory.includes('\0') || resolve(floorDirectory) !== floorDirectory) throw new Error('Invalid OIDC_RESTORE_FLOOR_DIR');
   const floorHead = required('OIDC_RESTORE_FLOOR_HEAD', 'BQSLpPDcieO3Yt-iBZbnZTblaCULvwaJAAxi4Pd8TtA');
   if (!/^[A-Za-z0-9_-]{43}$/.test(floorHead) || Buffer.from(floorHead, 'base64url').length !== 32 || Buffer.from(floorHead, 'base64url').toString('base64url') !== floorHead) throw new Error('Invalid OIDC_RESTORE_FLOOR_HEAD');
-  return { APP_ENV: appEnv.data, PORT: port.data, DATABASE_URL: database, CONTROL_PLANE_RUNTIME_ROLE: role, PUBLIC_BASE_URL: publicBase, FOUNDATION_BASE_URL: publicUrl(required('FOUNDATION_BASE_URL', 'https://foundation.example'), 'FOUNDATION_BASE_URL'), PWA_ORIGIN: pwaOrigin, OIDC_ISSUER: `${pwaOrigin}/oidc`, OIDC_SECTOR: oidcSector.data, OIDC_EPOCH: oidcEpoch, OIDC_TRUSTED_PROXY_ADDRESS: trustedProxyAddress, MAS_CLIENT_ID: clientId, MAS_REDIRECT_URI: redirect, OIDC_SIGNING_JWKS_PATH: path('OIDC_SIGNING_JWKS_PATH'), MAS_CLIENT_SECRET_PATH: path('MAS_CLIENT_SECRET_PATH'), OIDC_COOKIE_KEYS_PATH: path('OIDC_COOKIE_KEYS_PATH'), OIDC_RESTORE_FLOOR_DIR: floorDirectory, OIDC_RESTORE_FLOOR_HEAD: floorHead, COOKIE_SECURE: secure === 'true', COOKIE_KEY: cookie, SUBJECT_KEY_RING: rings[0], ENVELOPE_KEY_RING: rings[1], CHALLENGE_KEY_RING: rings[2], SESSION_BINDING_KEY_RING: rings[3], JTI_KEY_RING: rings[4], IDEMPOTENCY_KEY_RING: rings[5], REQUEST_FINGERPRINT_KEY_RING: rings[6], OIDC_ADAPTER_KEY_RING: rings[7], OIDC_INDEX_KEY_RING: rings[8], REVOCATION_EVIDENCE_KEY_RING: rings[9], ROOT_DIDS: rootDids, AUTHORITY_POLICY_VERSION: policy, POLICY_MAX_STALENESS_SECONDS: staleness.data, ROOT_PUBLIC_JWKS: rootJwks as Config['ROOT_PUBLIC_JWKS'] };
+  return { APP_ENV: appEnv.data, PORT: port.data, DATABASE_URL: database, CONTROL_PLANE_RUNTIME_ROLE: role, PUBLIC_BASE_URL: publicBase, FOUNDATION_BASE_URL: publicUrl(required('FOUNDATION_BASE_URL', 'https://foundation.example'), 'FOUNDATION_BASE_URL'), PWA_ORIGIN: pwaOrigin, OIDC_ISSUER: `${pwaOrigin}/oidc`, OIDC_SECTOR: oidcSector.data, OIDC_EPOCH: oidcEpoch, OIDC_TRUSTED_PROXY_ADDRESS: trustedProxyAddress, MAS_CLIENT_ID: clientId, MAS_REDIRECT_URI: redirect, OIDC_SIGNING_JWKS_PATH: path('OIDC_SIGNING_JWKS_PATH'), MAS_CLIENT_SECRET_PATH: path('MAS_CLIENT_SECRET_PATH'), OIDC_COOKIE_KEYS_PATH: path('OIDC_COOKIE_KEYS_PATH'), OIDC_RESTORE_FLOOR_DIR: floorDirectory, OIDC_RESTORE_FLOOR_HEAD: floorHead, COOKIE_SECURE: secure === 'true', COOKIE_KEY: cookie, SUBJECT_KEY_RING: rings[0], ENVELOPE_KEY_RING: rings[1], CHALLENGE_KEY_RING: rings[2], SESSION_BINDING_KEY_RING: rings[3], JTI_KEY_RING: rings[4], IDEMPOTENCY_KEY_RING: rings[5], REQUEST_FINGERPRINT_KEY_RING: rings[6], OIDC_ADAPTER_KEY_RING: rings[7], OIDC_INDEX_KEY_RING: rings[8], REVOCATION_EVIDENCE_KEY_RING: rings[9], ROOT_DIDS: rootDids, ALLOW_PROVISIONAL_AUTHORITY: env.ALLOW_PROVISIONAL_AUTHORITY === 'test-only', AUTHORITY_POLICY_VERSION: policy, POLICY_MAX_STALENESS_SECONDS: staleness.data, ROOT_PUBLIC_JWKS: rootJwks as Config['ROOT_PUBLIC_JWKS'] };
 }
 
 /** Parses migration-only credentials separately so the API process never receives or retains them. */

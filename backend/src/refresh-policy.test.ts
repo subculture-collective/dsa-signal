@@ -32,6 +32,20 @@ describe('policy refresh boundaries', () => {
     expect(() => selectProvenance({ ...response, provenance: { ...response.provenance, uri: 'at://wrong' } }, policy)).toThrow('policy unavailable');
     expect(() => selectProvenance({ ...response, deletedAt: '2026-07-18T12:00:00Z' }, policy)).toThrow('policy unavailable');
   });
+  it('accepts a provisional authority only where that is allowed, and nothing weaker', () => {
+    const withStatus = (status: string) => ({ ...response, authority: { ...response.authority, status } });
+    expect(() => selectProvenance(withStatus('provisional'), policy)).toThrow('policy unavailable');
+    expect(selectProvenance(withStatus('provisional'), policy, true).authority.status).toBe('provisional');
+    for (const status of ['unresolved', 'disputed', 'revoked', 'expired', 'selfAsserted', 'attested']) expect(() => selectProvenance(withStatus(status), policy, true)).toThrow('policy unavailable');
+    expect(() => selectProvenance({ ...withStatus('provisional'), authority: { ...response.authority, status: 'provisional', policyVersion: 'other' } }, policy, true)).toThrow('policy unavailable');
+  });
+  it('stops trusting a stored provisional policy when the setting is turned off', async () => {
+    const fixture = await signed(); const provisional = selectProvenance({ ...response, authority: { ...response.authority, status: 'provisional' } }, policy, true);
+    const transaction: PolicyTransaction = { query: async <T extends Record<string, unknown>>() => ({ rows: [encrypted(fixture.compact, 'snapshot', policy.policyVersion, provisional)] as unknown as T[] }) };
+    const build = (allow: boolean) => new PolicyRefreshService({ connect: async () => ({ ...transaction, release: () => undefined }) }, { resolveAuthority: async () => response } as never, fixture.roots, policy.policyVersion, ring, 86_400, 0, allow);
+    await expect(build(true).loadActive(transaction, new Date(now * 1000))).resolves.toMatchObject({ snapshotId: 'snapshot' });
+    await expect(build(false).loadActive(transaction, new Date(now * 1000))).rejects.toThrow('policy unavailable');
+  });
   it('discards live Foundation extensions and coarsely rejects invalid timestamps', () => {
     const selected = selectProvenance({ ...response, trace: 'foundation-extension', provenance: { ...response.provenance, diagnostic: 'discarded' }, authority: { ...response.authority, explanation: 'discarded' } }, policy);
     expect(selected).not.toHaveProperty('trace'); expect(selected).not.toHaveProperty('diagnostic'); expect(selected.authority).not.toHaveProperty('explanation');
