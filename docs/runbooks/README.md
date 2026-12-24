@@ -16,6 +16,8 @@ Good runbooks include:
 - [Local Matrix topology (Task 7)](matrix-local.md) — digest-pinned local
   Synapse/MAS/Caddy operation, policy validation, and negative isolation
   rehearsal.
+- [Staging](staging.md) — the same topology on a server with public hostnames,
+  its hourly job, checks and backup.
 - [Revoke member access (Task 10)](revoke-member.md) — local revocation
   reconciler evidence and the blocked production/external-G2 boundary.
 - [Future host-local G2 trust contract](g2-host-trust-contract.md) — dormant

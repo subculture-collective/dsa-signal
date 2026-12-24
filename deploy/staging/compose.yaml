@@ -1,0 +1,96 @@
+# Staging overlay for ../local/compose.yaml: public hostnames, a proxy in front that
+# handles HTTPS, and small network ranges. Test data only; see docs/runbooks/staging.md.
+x-service: &service
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+
+services:
+  control-db: { <<: *service, mem_limit: 256m }
+  matrix-db: { <<: *service, mem_limit: 512m }
+
+  api:
+    <<: *service
+    mem_limit: 384m
+    environment:
+      PUBLIC_BASE_URL: https://${CHAT_HOST:?}
+      PWA_ORIGIN: https://${CHAT_HOST:?}
+      OIDC_SECTOR: https://${AUTH_HOST:?}
+      MAS_REDIRECT_URI: https://${AUTH_HOST:?}/upstream/callback/01J00000000000000000000000
+      FOUNDATION_BASE_URL: ${FOUNDATION_BASE_URL:?}
+      POLICY_MAX_STALENESS_SECONDS: "86400"
+      # The staging Foundation reports its policy as provisional, never as official.
+      ALLOW_PROVISIONAL_AUTHORITY: test-only
+
+  web:
+    <<: *service
+    mem_limit: 64m
+    build:
+      args:
+        VITE_CHAT_ORIGIN: https://${CHAT_HOST:?}
+        VITE_MATRIX_HOMESERVER: https://${MATRIX_HOST:?}
+        VITE_MATRIX_AUTH_ORIGIN: https://${AUTH_HOST:?}
+        VITE_FOUNDATION_BASE_URL: ${FOUNDATION_BASE_URL:?}
+        VITE_MEMBERSHIP_URL: ${MEMBERSHIP_URL:?}
+
+  synapse:
+    <<: *service
+    mem_limit: 768m
+    command: [run, -c, /data/homeserver.yaml, -c, /run/secrets/synapse-secrets.yaml, -c, /etc/synapse-hosts.yaml]
+    configs: [{ source: synapse-hosts, target: /etc/synapse-hosts.yaml }]
+
+  mas:
+    <<: *service
+    mem_limit: 256m
+    environment: &mas-config { MAS_CONFIG: "/config/config.yaml:/run/secrets/mas-secrets.yaml:/etc/mas-hosts.yaml" }
+    configs: &mas-hosts [{ source: mas-hosts, target: /etc/mas-hosts.yaml }]
+  mas-migrate:
+    environment: *mas-config
+    configs: *mas-hosts
+
+  gateway:
+    <<: *service
+    mem_limit: 128m
+    environment:
+      CHAT_HOST: ${CHAT_HOST:?}
+      AUTH_HOST: ${AUTH_HOST:?}
+      MATRIX_HOST: ${MATRIX_HOST:?}
+      TRUSTED_PROXY: ${TRUSTED_PROXY:?}
+    ports: !override ["${PUBLISH_ADDRESS:?}:${WEB_PORT:?}:8080"]
+    volumes: !override [./Caddyfile:/etc/caddy/Caddyfile:ro, caddy-data:/data, caddy-config:/config]
+    # MAS reads the chat server's OIDC metadata through this name, without leaving the host.
+    networks: { matrix-internal: { aliases: ["${CHAT_HOST:?}"] } }
+    healthcheck: { test: [CMD-SHELL, 'test -r /data/caddy/pki/authorities/local/root.crt && test "$$(wget -q --header "Host: $$CHAT_HOST" -O - http://127.0.0.1:8080/_gateway/health)" = ok'] }
+
+configs:
+  synapse-hosts:
+    content: |
+      server_name: ${CHAT_HOST}
+      public_baseurl: https://${MATRIX_HOST}/
+  mas-hosts:
+    content: |
+      http:
+        public_base: https://${AUTH_HOST}/
+      matrix:
+        homeserver: ${CHAT_HOST}
+      upstream_oauth2:
+        providers:
+          - id: 01J00000000000000000000000
+            issuer: https://${CHAT_HOST}/oidc
+            client_id: dsa-signal
+            client_secret_file: /run/secrets/mas-upstream-client-secret
+            discovery_mode: oidc
+            token_endpoint_auth_method: client_secret_basic
+            scope: "openid dsa_signal_entitlement"
+            pkce_method: always
+            claims_imports:
+              subject: {template: "{{ user.sub }}"}
+              localpart: {action: ignore}
+              displayname: {action: ignore}
+              email: {action: ignore}
+
+# Docker's default ranges are large, and a shared host runs out of them. The internal
+# networks get theirs from the environment file.
+networks:
+  control-egress: { ipam: { config: [{ subnet: "${EGRESS_SUBNET:?}" }] } }
+  edge: { ipam: { config: [{ subnet: "${EDGE_SUBNET:?}" }] } }
