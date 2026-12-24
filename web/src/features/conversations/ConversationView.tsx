@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { DirectConversation, DirectTrustState, MatrixGateway, MatrixRoomId, MatrixTransactionId, TimelineTextMessage, VerificationState } from '../../matrix';
 
 export const deliveryCopy: Record<TimelineTextMessage['delivery'], string> = {
@@ -48,7 +48,8 @@ export function VerificationFlow({ conversation, verification, gateway, announce
   const [action, setAction] = useState<string>();
   const usedActions = useRef(new Set<string>());
   const phase = verification?.phase ?? 'idle'; const sas = phase === 'sas-shown' ? verification?.sas : undefined;
-  useEffect(() => { usedActions.current.clear(); setAction(undefined); }, [conversation.roomId, conversation.peerUserId, conversation.roomEpoch, phase]);
+  // Before the next paint: a later reset could forget a click on a button that is already on the screen.
+  useLayoutEffect(() => { usedActions.current.clear(); setAction(undefined); }, [conversation.roomId, conversation.peerUserId, conversation.roomEpoch, phase]);
   const request = { roomId: conversation.roomId, peerUserId: conversation.peerUserId, roomEpoch: conversation.roomEpoch };
   const invoke = (next: string, command: () => Promise<void>) => {
     if (action || usedActions.current.has(next)) return;

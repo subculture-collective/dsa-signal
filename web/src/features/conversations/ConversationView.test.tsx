@@ -105,6 +105,23 @@ describe('ConversationView mounted behavior', () => {
     expect(screen.getByText('🐙')).not.toBeNull();
   });
 
+  it('submits once when both clicks come as soon as the button is on the screen', async () => {
+    let verificationListener!: (state: VerificationState) => void;
+    const confirmSas = vi.fn(() => new Promise<void>(() => undefined));
+    const gateway = { subscribeTimeline: () => () => undefined, subscribeDirectTrust: () => () => undefined, subscribeVerification: (_room: unknown, listener: typeof verificationListener) => { verificationListener = listener; return () => undefined; }, confirmSas } as unknown as MatrixGateway;
+    const { container } = render(<ConversationView conversation={line()} gateway={gateway} onPendingAttempt={() => true} />);
+    // The observer runs right after React changes the page, before effects that wait for the next paint.
+    // The pause lets React redraw between the clicks, as it does between two real ones.
+    const clicked = new Promise<void>(resolve => new MutationObserver(async (_changes, observer) => {
+      const confirm = screen.queryByRole('button', { name: 'They match — confirm' });
+      if (!confirm) return;
+      observer.disconnect(); confirm.click(); await Promise.resolve(); confirm.click(); resolve();
+    }).observe(container, { childList: true, subtree: true }));
+    verificationListener({ roomId: room, peerUserId: peer, roomEpoch: 1, direction: 'incoming', phase: 'sas-shown', sas: { emojis: [{ emoji: '🐙', label: 'octopus' }], decimals: [123, 456, 789] } });
+    await clicked;
+    expect(confirmSas).toHaveBeenCalledOnce();
+  });
+
   it('does not render opaque timeline transaction identifiers', async () => {
     let timelineListener!: (messages: readonly TimelineTextMessage[]) => void;
     const gateway = { subscribeTimeline: (_room: unknown, listener: typeof timelineListener) => { timelineListener = listener; return () => undefined; }, subscribeDirectTrust: () => () => undefined, subscribeVerification: () => () => undefined } as unknown as MatrixGateway;
