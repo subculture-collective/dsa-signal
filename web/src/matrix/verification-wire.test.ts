@@ -29,6 +29,11 @@ describe('exact verification wire validator', () => {
     invalid({ ...request(), originServerTs: now - 600_001 }); invalid({ ...request(), originServerTs: now + 300_001 });
     expect(validateVerificationEnvelope({ ...request(), sender: '@me:test', content: { ...(request().content as object), to: '@peer:test', from_device: 'LOCAL', body: '@me:test is requesting to verify your key, but your client does not support in-chat key verification. You will need to use legacy key verification to verify keys.' } }, { ...context, expectedSender: '@me:test', expectedSenderDeviceId: 'LOCAL', expectedRecipient: '@peer:test', direction: 'outgoing' })).toBeDefined();
   });
+  it('accepts the three checksum methods the SDK offers, but only with the current one', () => {
+    const start = related('m.key.verification.start'); const offer = (message_authentication_codes: string[]) => ({ ...start, content: { ...(start.content as object), message_authentication_codes } });
+    expect(validateVerificationEnvelope(offer(['hkdf-hmac-sha256', 'hkdf-hmac-sha256.v2', 'org.matrix.msc3783.hkdf-hmac-sha256']), relationContext())?.kind).toBe('start');
+    for (const codes of [['hkdf-hmac-sha256'], ['org.matrix.msc3783.hkdf-hmac-sha256'], ['hkdf-hmac-sha256.v2', 'hmac-sha256']]) invalid(offer(codes), relationContext());
+  });
   it('rejects relation, no-to violations, duplicates, unsupported subsets, and reused start identity', () => {
     for (const mutate of [
       (e: VerificationEnvelope) => ({ ...e, content: { ...(e.content as object), to: '@me:test' } }),

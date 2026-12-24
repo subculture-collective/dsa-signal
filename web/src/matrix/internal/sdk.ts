@@ -43,6 +43,7 @@ const deviceId = (value: string): import('../contract').MatrixDeviceId => parseM
 /** Cache propagation after create/join can take several sync turns in production. */
 const ROOM_STATE_STABILIZATION_TIMEOUT_MS = 12_000;
 const ROOM_STATE_STABILIZATION_POLL_MS = 25;
+const TRUST_PROOF_POLL_MS = 250;
 /** Internal-only clock seam: production keeps the absolute 12 second bound. */
 export interface RoomStabilizationClock { now(): number; sleep(milliseconds: number): Promise<void>; }
 const productionRoomClock: RoomStabilizationClock = { now: () => Date.now(), sleep: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)) };
@@ -376,8 +377,9 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
     // assigned below once the SDK-free projection has been constructed.
     let receiveTimeline: (event: MatrixEvent, room?: Room, toStart?: boolean, removed?: boolean, data?: unknown) => void = () => {};
     let receiveLocalEcho: (event: MatrixEvent, room?: Room) => void = () => {};
+    let wakeLocalStart: (event: MatrixEvent) => void = () => {};
     let receiveDecrypted: (event: MatrixEvent, error?: Error) => void = () => {};
-    if (typeof RoomEvent.Timeline === 'string') raw.on(RoomEvent.Timeline, (event: MatrixEvent, room?: Room, toStart?: boolean, removed?: boolean, data?: unknown) => { if (unavailableTransport()) return; indexVerificationEvent(event); receiveTimeline(event, room, toStart, removed, data); });
+    if (typeof RoomEvent.Timeline === 'string') raw.on(RoomEvent.Timeline, (event: MatrixEvent, room?: Room, toStart?: boolean, removed?: boolean, data?: unknown) => { if (unavailableTransport()) return; indexVerificationEvent(event); wakeLocalStart(event); receiveTimeline(event, room, toStart, removed, data); });
     if (typeof RoomEvent.LocalEchoUpdated === 'string') raw.on(RoomEvent.LocalEchoUpdated, (event: MatrixEvent, room?: Room) => receiveLocalEcho(event, room));
     if (typeof MatrixEventEvent.Decrypted === 'string') raw.on(MatrixEventEvent.Decrypted, (event: MatrixEvent, error?: Error) => receiveDecrypted(event, error));
     const roomEvent = (id: string, eventId: string): MatrixEvent | undefined => {
@@ -418,18 +420,18 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
     };
     type ValidatedStart = { readonly event: MatrixEvent; readonly context: SasWireContext; readonly actor: 'peer' | 'self' };
     /** A Start may be remote, or locally authored after startVerification(). */
-    const uniqueStart = (operation: SasOperation): ValidatedStart | undefined => {
-      if (!operation.requestEventId) return undefined;
+    const relatedStarts = (operation: SasOperation): readonly ValidatedStart[] => {
+      if (!operation.requestEventId) return [];
       const variants: readonly { readonly actor: ValidatedStart['actor']; readonly context: Parameters<typeof validateVerificationEnvelope>[1] }[] = [
         { actor: 'peer', context: { roomId: operation.roomId, expectedSender: operation.peerUserId, expectedSenderDeviceId: operation.peerDeviceId, requestEventId: operation.requestEventId, direction: operation.direction, now: roomClock.now() } },
         { actor: 'self', context: { roomId: operation.roomId, expectedSender: session.userId, expectedSenderDeviceId: session.deviceId, requestEventId: operation.requestEventId, direction: operation.direction, now: roomClock.now() } },
       ];
-      const candidates = variants.flatMap(({ actor, context }) => relatedEvents(operation.roomId, context, 'start').flatMap(event => {
+      return variants.flatMap(({ actor, context }) => relatedEvents(operation.roomId, context, 'start').flatMap(event => {
         const validated = wireContext(event, context, session.deviceId);
         return validated ? [{ event, context: validated, actor }] : [];
       }));
-      return candidates.length === 1 ? candidates[0] : undefined;
     };
+    const uniqueStart = (operation: SasOperation): ValidatedStart | undefined => { const starts = relatedStarts(operation); return starts.length === 1 ? starts[0] : undefined; };
     const matchesRequestWireContext = (operation: SasOperation, context: SasWireContext): boolean => operation.direction === 'incoming'
       ? matchesSasWireContext(operation, context)
       : operation.roomId === context.roomId && operation.requestEventId === context.requestEventId && operation.localDeviceId === context.localDeviceId && context.sender === session.userId && context.peerDeviceId === session.deviceId;
@@ -815,10 +817,14 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         for (const listener of subscribers) { try { listener(dto); } catch { /* subscriber */ } }
       }
     };
+    /** A key or device event can overtake this check, which then runs again. */
     const safeRoom = async (id: string, peer: string): Promise<boolean> => {
-      const candidate = raw.getRoom(id);
-      if (!candidate) return false;
-      try { const conversation = await direct(candidate, peer); return conversation.membership === 'joined' && conversation.roomEpoch === epoch.value; } catch { return false; }
+      for (let attempt = 0; attempt !== 5; attempt += 1) {
+        const candidate = raw.getRoom(id); const started = epoch.value;
+        if (!candidate) return false;
+        try { const conversation = await direct(candidate, peer); if (conversation.roomEpoch === epoch.value) return conversation.membership === 'joined'; } catch { if (epoch.value === started) return false; }
+      }
+      return false;
     };
     /** Commands and subscriptions use the caller's captured admission epoch. */
     const exactCurrentIdentity = async (identity: DirectConversationIdentity): Promise<boolean> => {
@@ -967,23 +973,26 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         publishVerification();
       } catch { void failSas(active); }
     };
+    /** Confirming makes both sides publish signatures, so a proof can be overtaken
+     * or read an older key list. Prove the newest view again for a while; a proof
+     * is never reused across a change. */
+    const provePeerTrust = async (active: ActiveSas): Promise<TrustSnapshot | undefined> => {
+      const deadline = roomClock.now() + ROOM_STATE_STABILIZATION_TIMEOUT_MS;
+      for (;;) {
+        if (active.terminalRequested) return undefined;
+        const snapshot = trustSnapshot(active);
+        const trusted = await freshPeerTrust(active);
+        if (trusted && stableTrustSnapshot(active, snapshot)) return snapshot;
+        if (active.terminalRequested || roomClock.now() >= deadline) return undefined;
+        await roomClock.sleep(TRUST_PROOF_POLL_MS);
+      }
+    };
     const maybeComplete = async (active: ActiveSas): Promise<void> => {
       if (active.terminalRequested || activeSas !== active || !active.verifierResolved || !active.requestDone || !active.confirmFulfilled) return;
       if (active.completionFlight) return active.completionFlight;
       active.completionFlight = (async () => {
         try {
-          // A policy listener changes trustRevision synchronously.  Proof may be
-          // retried once against that new view, but is never reused across it.
-          let proof: TrustSnapshot | undefined;
-          for (let attempt = 0; attempt !== 2; attempt += 1) {
-            if (active.terminalRequested) return;
-            const snapshot = trustSnapshot(active);
-            const trusted = await freshPeerTrust(active);
-            if (active.terminalRequested) return;
-            if (stableTrustSnapshot(active, snapshot) && trusted) { proof = snapshot; break; }
-            if (!stableTrustSnapshot(active, snapshot) && attempt === 0) continue;
-            requestSasTerminal(active); void finishSas('failed', true, active); return;
-          }
+          const proof = await provePeerTrust(active);
           if (active.terminalRequested) return;
           if (!proof || !stableTrustSnapshot(active, proof)) { requestSasTerminal(active); void finishSas('failed', true, active); return; }
           const done = await dependencies.store.advanceSasPhase({ profileId: session.profileId }, active.operation.generation, 'done');
@@ -993,13 +1002,11 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
           // Done cannot be reverted.  Drop all transient SAS material before
           // re-proving and fail completion closed if the terminal proof races.
           active.callbacks = undefined; active.pendingCallbacks = undefined; active.sas = undefined;
-          const terminalSnapshot = trustSnapshot(active);
-          // `done` legitimately advances the durable operation generation. The
-          // terminal snapshot is therefore the authority for this second proof;
-          // policy epoch/trust revision stability is still checked below.
-          const terminalTrusted = await freshPeerTrust(active);
+          // `done` legitimately advances the durable operation generation, so this
+          // second proof captures its own snapshot.
+          const terminalSnapshot = await provePeerTrust(active);
           if (active.terminalRequested) return;
-          if (!terminalTrusted || !stableTrustSnapshot(active, terminalSnapshot)) {
+          if (!terminalSnapshot || !stableTrustSnapshot(active, terminalSnapshot)) {
             if (activeSas === active && await dependencies.store.disposeSasOperation({ profileId: session.profileId }, done.generation)) { epoch.verificationChanged(); clearDisposedSas(active, done, 'failed'); }
             settleSasCompletion(active, false); return;
           }
@@ -1020,6 +1027,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
       return active.completionFlight;
     };
     const attachVerifier = (active: ActiveSas, verifier: Verifier): void => {
+      if (active.verifier === verifier) return; // The echo of our Start can arrive before the send call returns.
       if (active.verifier || verifier.userId !== active.operation.peerUserId) { void failSas(active); return; }
       active.verifier = verifier;
       onVerifier(verifier, VerifierEvent.Cancel, () => { requestSasTerminal(active); void finishSas('cancelled', true, active); });
@@ -1068,7 +1076,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         const start = uniqueStart(persisted);
         if (persisted.expiresAt <= roomClock.now() || persisted.transactionId !== persisted.requestEventId || persisted.transactionId !== request.transactionId || persisted.roomId !== request.roomId || persisted.peerUserId !== request.otherUserId || persisted.localDeviceId !== session.deviceId || persisted.direction !== (request.initiatedByMe ? 'outgoing' : 'incoming') || !matchesRequestWireContext(persisted, context) || persisted.phase !== 'started' || request.phase !== VerificationPhase.Started || request.chosenMethod !== 'm.sas.v1' || !request.verifier || !start || !matchesStartWireContext(persisted, start) || start.event.getId() !== persisted.startEventId) { const active = await claimPersistedSas(persisted, wired); if (active) await failSas(active); return; }
         const active = await claimPersistedSas(persisted, wired); if (!active) return;
-        onRequest(request, () => { const callbackEpoch = epoch.value; if (request.phase === VerificationPhase.Cancelled) requestSasTerminal(active); void queueSas(active, async () => { if (callbackEpoch === epoch.value) await onRequestChange(active); }); });
+        watchSasRequest(active, request);
         attachVerifier(active, request.verifier); scheduleExpiry(active); publishVerification(); return;
       }
       const incomingRoom = request.roomId!; const incomingTransaction = request.transactionId!; const incomingContext = context!;
@@ -1079,7 +1087,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
       if (!created || !sameSasOperation({ ...operation, phase: 'requested', requestEventId: incomingTransaction, transactionId: incomingTransaction, peerDeviceId: incomingContext.peerDeviceId }, created)) return;
       if (unavailableTransport()) { await claimPersistedSas(created, wired); return; }
       activeSas = newActiveSas(created, wired);
-      const active = activeSas; onRequest(request, () => { const callbackEpoch = epoch.value; if (request.phase === VerificationPhase.Cancelled) requestSasTerminal(active); void queueSas(active, async () => { if (callbackEpoch === epoch.value) await onRequestChange(active); }); }); scheduleExpiry(active); publishVerification();
+      const active = activeSas; watchSasRequest(active, request); scheduleExpiry(active); publishVerification();
     };
     /** Listener boundary: serialize every externally delivered SDK request. */
     receiveVerification = request => withSasOperationAuthority(async () => await receiveVerificationCore(request));
@@ -1125,6 +1133,10 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
       if (active.request.phase === VerificationPhase.Done) { active.requestDone = true; await maybeComplete(active); return; }
       const readyAllowed = active.operation.direction === 'outgoing' ? active.operation.phase === 'requested' : active.operation.phase === 'accepted';
       if (active.request.phase === VerificationPhase.Ready && readyAllowed) {
+        // The accepting side sends Ready itself, after its consent was stored,
+        // and its peer device is bound by the request. Only the requesting side
+        // learns the peer device from a Ready event.
+        if (active.operation.direction === 'outgoing') {
         const readies = relatedEvents(active.operation.roomId, { roomId: active.operation.roomId, expectedSender: active.operation.peerUserId, expectedSenderDeviceId: active.operation.peerDeviceId, requestEventId: active.operation.requestEventId, direction: active.operation.direction, now: roomClock.now() }, 'ready');
         const ready = readies.length === 1 ? wireContext(readies[0], { roomId: active.operation.roomId, expectedSender: active.operation.peerUserId, expectedSenderDeviceId: active.operation.peerDeviceId, requestEventId: active.operation.requestEventId, direction: active.operation.direction, now: roomClock.now() }, session.deviceId) : undefined;
         if (!ready) return void failSas(active);
@@ -1133,6 +1145,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
           if (bound) active.operation = bound;
           if (!bound || activeSas !== active) return void failSas(active);
           if (active.terminalRequested || activeSas !== active) return;
+        }
         }
         const next = await dependencies.store.advanceSasPhase({ profileId: session.profileId }, active.operation.generation, 'ready');
         if (next) active.operation = next;
@@ -1146,6 +1159,9 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         ? active.operation.phase === 'requested' || active.operation.phase === 'ready'
         : active.operation.phase === 'ready';
       if (active.request.phase === VerificationPhase.Started && active.request.chosenMethod === 'm.sas.v1' && active.request.verifier && active.operation.startEventId === undefined && startedAllowed) {
+        // The SDK reports a local Start before it has sent the event. Its echo
+        // runs this again; until then nothing is bound or shown.
+        if (active.localStartRequested && relatedStarts(active.operation).length === 0) return;
         const start = uniqueStart(active.operation);
         if (!start || start.event.getId() === undefined || (active.localStartRequested && start.actor !== 'self')) return void failSas(active);
         // A remote Start can race Ready, and is the only Start that establishes
@@ -1161,12 +1177,20 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
         // indexed.  Binding Start is the publication barrier.
         if (!active.verifier) attachVerifier(active, active.request.verifier);
         await showPendingSas(active);
-      } else if (active.request.phase === VerificationPhase.Started && active.operation.direction === 'incoming') {
+      } else if (active.request.phase === VerificationPhase.Started && active.operation.direction === 'incoming' && active.operation.startEventId === undefined) {
         // An incoming Start before explicit consent/Ready is terminal, including
-        // a forged SDK phase transition with no usable raw event.
+        // a forged SDK phase transition with no usable raw event. Once a Start is
+        // bound, the SDK keeps reporting Started for every step of the exchange.
         void failSas(active);
       }
     };
+    /** A cancellation closes the queue for ordinary work, so it goes straight to
+     * the terminal path instead of waiting in that queue. */
+    const watchSasRequest = (active: ActiveSas, request: SdkVerificationRequest): void => onRequest(request, () => {
+      if (request.phase === VerificationPhase.Cancelled) void cancelledSas(active);
+      else void queueSas(active, async () => { await onRequestChange(active); });
+    });
+    wakeLocalStart = event => { const active = activeSas; if (active?.localStartRequested && active.operation.startEventId === undefined && event.getType?.() === 'm.key.verification.start') void queueSas(active, async () => { await onRequestChange(active); }); };
     const publishTrust = (identity: DirectConversationIdentity): void => {
       const key = identityKey(identity);
       if (unavailableTransport()) { revokeTrust(key); return; }
@@ -1469,7 +1493,7 @@ export function createSdkBootstrapPort(tokenRefreshFunction: (refreshToken: stri
           await cancelledSas(active!);
           return unavailable();
         }
-        onRequest(sdkRequest!, () => { const callbackEpoch = epoch.value; if (sdkRequest!.phase === VerificationPhase.Cancelled) requestSasTerminal(active!); void queueSas(active!, async () => { if (callbackEpoch === epoch.value) await onRequestChange(active!); }); }); scheduleExpiry(active!); publishVerification();
+        watchSasRequest(active!, sdkRequest!); scheduleExpiry(active!); publishVerification();
       }),
       acceptSas: async request => {
         if (unavailableTransport()) return unavailable();
