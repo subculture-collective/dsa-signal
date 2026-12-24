@@ -1423,6 +1423,8 @@ describe('control-plane migration', () => {
     } finally {
       for (const child of running) child.kill('SIGKILL');
       foundation?.closeAllConnections(); if (foundation?.listening) await new Promise<void>(resolve => foundation!.close(() => resolve()));
+      // end() can resolve before the server closes its side, and the forced drop then reports an error on the pool.
+      for (const closing of [runtimePool, owner]) closing.on('error', () => undefined);
       await runtimePool.end(); await owner.end(); await pool.query(`DROP DATABASE ${database} WITH (FORCE)`); await rm(directory, { recursive: true, force: true });
     }
   }, 120_000);
