@@ -4,7 +4,9 @@ import App from './App';
 import './styles.css';
 import { readSuiteConfig } from './suite';
 import { createMatrixRuntime } from './matrix';
-import { beginIdentitySignIn, completeIdentityReturn, takeCapturedIdentityReturn, type HandoffStorage, type IdentitySignInPort } from './auth/identity-handoff';
+import { takeCapturedIdentityReturn, type HandoffStorage } from './auth/identity-handoff';
+import { createMembershipStore, takeCapturedMembershipReturn } from './auth/membership';
+import { createSignIn } from './auth/sign-in';
 
 let runtime: Awaited<ReturnType<typeof createMatrixRuntime>> | undefined;
 
@@ -13,14 +15,18 @@ const tabStorage = (): HandoffStorage | undefined => { try { return window.sessi
 export async function mountApplication(): Promise<void> {
   const { theme } = readSuiteConfig();
   if (theme) document.documentElement.dataset.theme = theme;
-  const storage = tabStorage();
   const origin = window.location.origin;
-  const foundationBaseUrl = import.meta.env.VITE_FOUNDATION_BASE_URL as string | undefined;
-  const identity: IdentitySignInPort = {
-    // Settles the Foundation return captured by main and always clears the pending handoff.
-    outcome: completeIdentityReturn({ callback: takeCapturedIdentityReturn(), storage, origin, fetch: window.fetch.bind(window) }),
-    start: async handle => { window.location.assign(await beginIdentitySignIn({ handle, origin, foundationBaseUrl, storage })); },
-  };
+  const identity = createSignIn({
+    origin,
+    foundationBaseUrl: import.meta.env.VITE_FOUNDATION_BASE_URL as string | undefined,
+    membershipUrl: (import.meta.env.VITE_MEMBERSHIP_URL as string | undefined) || undefined,
+    storage: tabStorage(),
+    store: createMembershipStore(),
+    fetch: window.fetch.bind(window),
+    navigate: url => window.location.assign(url),
+    identityReturn: takeCapturedIdentityReturn(),
+    membershipReturn: takeCapturedMembershipReturn(),
+  });
   // Callback handling commits or rejects OAuth before React can mount any UI.
   runtime = await createMatrixRuntime();
   void runtime; // retain lifecycle ownership for the mounted application.

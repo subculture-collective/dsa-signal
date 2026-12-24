@@ -3,7 +3,8 @@
  * Everything goes in one owner-only directory outside git, and nothing is printed.
  *
  * The policy root's private key is discarded, so no issuer policy can be signed
- * for this stack and the entitlement endpoints stay closed.
+ * for this root and the entitlement endpoints stay closed. `SUITE_ISSUER` gives
+ * the stack another root, whose owner signed a policy.
  */
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';

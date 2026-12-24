@@ -34,10 +34,11 @@ test('the overlay changes only what signing in against the local Foundation need
   const expected = render();
   const foundation = 'https://app.slate.localtest.me:9443';
   const { api, web } = expected.services;
-  Object.assign(api.environment, { FOUNDATION_BASE_URL: foundation, NODE_EXTRA_CA_CERTS: '/run/slate/local-ca.crt' });
+  Object.assign(api.environment, { FOUNDATION_BASE_URL: foundation, NODE_EXTRA_CA_CERTS: '/run/slate/local-ca.crt', ALLOW_PROVISIONAL_AUTHORITY: 'test-only' });
   api.volumes.push({ type: 'bind', source: '/dev/null', target: '/run/slate/local-ca.crt', read_only: true, bind: {} });
   api.networks['slate-suite'] = {};
   web.build.args.VITE_FOUNDATION_BASE_URL = foundation;
+  web.build.args.VITE_MEMBERSHIP_URL = '';
   delete web.depends_on;
   expected.networks['slate-suite'] = { name: 'slate-suite', ipam: {}, external: true };
   assert.deepEqual(render('-f', 'deploy/local/suite.compose.yaml'), expected);
