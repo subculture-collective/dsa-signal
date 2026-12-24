@@ -77,7 +77,7 @@ export function createComposition(config: Config, pool: Pool, underlyingFetch: t
   const policyRefresh = new PolicyRefreshService(pool, foundation, config.ROOT_PUBLIC_JWKS, config.AUTHORITY_POLICY_VERSION, {
     active: { id: config.ENVELOPE_KEY_RING.active, key: config.ENVELOPE_KEY_RING.keys[config.ENVELOPE_KEY_RING.active]! },
     keys: Object.entries(config.ENVELOPE_KEY_RING.keys).map(([id, key]) => ({ id, key })),
-  }, config.POLICY_MAX_STALENESS_SECONDS, minimumIssuedAt);
+  }, config.POLICY_MAX_STALENESS_SECONDS, minimumIssuedAt, config.ALLOW_PROVISIONAL_AUTHORITY);
   const sessions = createSessionRepository({ pool, pwaOrigin: config.PWA_ORIGIN, sector: config.OIDC_SECTOR, subjectKeys: config.SUBJECT_KEY_RING, envelopeKeys: config.ENVELOPE_KEY_RING, bindingKeys: config.SESSION_BINDING_KEY_RING });
   const oidcDispatcher = oidcSecrets === undefined ? undefined : (() => {
     const index = config.OIDC_INDEX_KEY_RING;

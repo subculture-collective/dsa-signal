@@ -72,6 +72,12 @@ describe('configuration', () => {
   it('fails closed outside test mode instead of supplying secrets', () => {
     expect(() => getConfig({ APP_ENV: 'production' })).toThrow('Missing CONTROL_PLANE_RUNTIME_ROLE');
   });
+  it('accepts a provisional authority only as an explicit setting outside production', () => {
+    expect(getConfig({ APP_ENV: 'test' }).ALLOW_PROVISIONAL_AUTHORITY).toBe(false);
+    expect(getConfig({ APP_ENV: 'test', ALLOW_PROVISIONAL_AUTHORITY: 'test-only' }).ALLOW_PROVISIONAL_AUTHORITY).toBe(true);
+    for (const value of ['', 'true', '1']) expect(() => getConfig({ APP_ENV: 'test', ALLOW_PROVISIONAL_AUTHORITY: value })).toThrow('Invalid ALLOW_PROVISIONAL_AUTHORITY');
+    expect(() => getConfig({ APP_ENV: 'production', ALLOW_PROVISIONAL_AUTHORITY: 'test-only' })).toThrow('Invalid ALLOW_PROVISIONAL_AUTHORITY');
+  });
   it('requires a canonical absolute restore-floor directory outside test', () => {
     expect(getConfig({ APP_ENV: 'test', OIDC_RESTORE_FLOOR_DIR: '/var/lib/floors' }).OIDC_RESTORE_FLOOR_DIR).toBe('/var/lib/floors');
     expect(() => getConfig({ APP_ENV: 'test', OIDC_RESTORE_FLOOR_DIR: 'relative' })).toThrow('Invalid OIDC_RESTORE_FLOOR_DIR');
