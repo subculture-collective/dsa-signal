@@ -82,6 +82,31 @@ describe('ConversationView mounted behavior', () => {
     expect(sendDirectText.mock.calls[0][0]).toMatchObject({ roomId: room, peerUserId: peer, body: ' keep this exact\n' });
   });
 
+  it.each(['cancelled', 'failed'] as const)('offers a new comparison after a %s one, unless the person is verified', async phase => {
+    let verificationListener!: (state: VerificationState) => void; let trustListener!: (trust: DirectTrustState) => void;
+    const initiateSas = vi.fn(async () => undefined).mockRejectedValueOnce(new Error('not ready yet'));
+    const gateway = {
+      subscribeTimeline: () => () => undefined,
+      subscribeDirectTrust: (_room: unknown, listener: typeof trustListener) => { trustListener = listener; return () => undefined; },
+      subscribeVerification: (_room: unknown, listener: typeof verificationListener) => { verificationListener = listener; return () => undefined; },
+      initiateSas,
+    } as unknown as MatrixGateway;
+    render(<ConversationView conversation={line()} gateway={gateway} onPendingAttempt={() => true} />);
+    const request = () => screen.getByRole('button', { name: 'Request verification' }) as HTMLButtonElement;
+    fireEvent.click(request());
+    await waitFor(() => expect(request().disabled).toBe(false));
+    fireEvent.click(request());
+    verificationListener({ roomId: room, peerUserId: peer, roomEpoch: 1, direction: 'outgoing', phase: 'requested' });
+    await screen.findByRole('button', { name: 'Cancel request' });
+    verificationListener({ roomId: room, peerUserId: peer, roomEpoch: 1, direction: 'outgoing', phase });
+    await screen.findByText(new RegExp(`Verification ${phase}`));
+    fireEvent.click(request());
+    expect(initiateSas).toHaveBeenCalledTimes(3);
+    trustListener(readyTrust());
+    await screen.findByText('You have verified this person.');
+    expect(screen.queryByRole('button', { name: 'Request verification' })).toBeNull();
+  });
+
   it('submits each SAS action only once while it is in flight', async () => {
     let verificationListener!: (state: VerificationState) => void;
     let release!: () => void;

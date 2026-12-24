@@ -308,6 +308,9 @@ export function ConversationList({ conversations, selectedRoomId, onSelect }: { 
   </nav>;
 }
 
+/** How long the screen waits for the gateway to prove readiness again. */
+const REPROOF_GRACE_MS = 1_500;
+
 export default function App({ runtime, identity }: { readonly runtime?: MatrixRuntime; readonly identity?: IdentitySignInPort }) {
   const [security, setSecurity] = useState<MatrixSecurityState>('starting');
   const [identityOutcome, setIdentityOutcome] = useState<IdentityOutcome | 'checking'>(identity ? 'checking' : 'none');
@@ -336,6 +339,7 @@ export default function App({ runtime, identity }: { readonly runtime?: MatrixRu
   useEffect(() => {
     let subscribed = true;
     let unsubscribe: (() => void) | undefined;
+    let reproof: ReturnType<typeof setTimeout> | undefined;
     if (!runtime) {
       setSecurity('blocked');
       return;
@@ -344,9 +348,18 @@ export default function App({ runtime, identity }: { readonly runtime?: MatrixRu
       if (!subscribed) return;
       setSecurity(state);
       const gateway = runtime.gateway;
-      if (gateway) unsubscribe = gateway.subscribeSecurityState(next => { if (subscribed) setSecurity(next); });
+      let shown = state;
+      const show = (next: MatrixSecurityState) => { shown = next; setSecurity(next); };
+      if (gateway) unsubscribe = gateway.subscribeSecurityState(next => {
+        if (!subscribed) return;
+        // Any room, key or device event makes the gateway prove readiness again
+        // and refuse actions meanwhile. Clear the screen only if that proof does
+        // not arrive, so a passing event does not discard half-typed text.
+        if (next === 'unverified' && shown === 'ready') { reproof ??= setTimeout(() => show(next), REPROOF_GRACE_MS); return; }
+        clearTimeout(reproof); reproof = undefined; show(next);
+      });
     }).catch(() => { if (subscribed) setSecurity('failed'); });
-    return () => { subscribed = false; unsubscribe?.(); };
+    return () => { subscribed = false; clearTimeout(reproof); unsubscribe?.(); };
   }, [runtime]);
 
   useEffect(() => {

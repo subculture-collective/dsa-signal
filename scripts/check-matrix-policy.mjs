@@ -196,6 +196,7 @@ function synapse(s) {
     "allow_device_name_lookup_over_federation",
     "trusted_key_servers",
     "encryption_enabled_by_default_for_room_type",
+    "room_prejoin_state",
     "room_list_publication_rules",
     "database",
   ]);
@@ -236,6 +237,7 @@ function synapse(s) {
   equal(s.app_service_config_files, []);
   equal(s.trusted_key_servers, []);
   equal(s.encryption_enabled_by_default_for_room_type, "invite");
+  equal(s.room_prejoin_state, { additional_event_types: ["m.room.history_visibility"] });
   equal(s.room_list_publication_rules, []);
   equal(s.database, {
     name: "psycopg2",

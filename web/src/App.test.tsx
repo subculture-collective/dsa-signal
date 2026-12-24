@@ -1,5 +1,5 @@
 import { StrictMode } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App, { applyPendingAttemptCas, ConversationList, RehearsalReferences, RoomControls } from './App';
 import type { PendingTextAttempt } from './features/conversations/ConversationView';
@@ -132,7 +132,7 @@ describe('G2 rehearsal references', () => {
 
   const mountedRuntime = (overrides: Partial<MatrixGateway> = {}) => {
     let conversationsListener!: (next: readonly DirectConversation[]) => void;
-    let securityListener!: (next: 'ready' | 'blocked') => void;
+    let securityListener!: (next: 'ready' | 'unverified' | 'blocked') => void;
     const gateway = {
       subscribeSecurityState: vi.fn(listener => { securityListener = listener; return () => undefined; }),
       subscribeDirectConversations: vi.fn(listener => { conversationsListener = listener; return () => undefined; }),
@@ -142,8 +142,22 @@ describe('G2 rehearsal references', () => {
       observeLocalIdentity: vi.fn().mockResolvedValue(observation),
       ...overrides,
     } as unknown as MatrixGateway;
-    return { runtime: { startup: Promise.resolve('ready'), gateway, startSignIn: vi.fn(), logout: vi.fn(), close: vi.fn() } as MatrixRuntime, gateway, publishConversations: (next: readonly DirectConversation[]) => conversationsListener(next), loseSecurity: () => securityListener('blocked') };
+    return { runtime: { startup: Promise.resolve('ready'), gateway, startSignIn: vi.fn(), logout: vi.fn(), close: vi.fn() } as MatrixRuntime, gateway, publishConversations: (next: readonly DirectConversation[]) => conversationsListener(next), loseSecurity: () => securityListener('blocked'), security: (next: 'ready' | 'unverified') => securityListener(next) };
   };
+
+  it('keeps typed text while readiness is proved again, and locks when the proof does not arrive', async () => {
+    const fixture = mountedRuntime(); render(<App runtime={fixture.runtime} />);
+    const peer = await screen.findByLabelText('One peer') as HTMLInputElement; await waitFor(() => expect(fixture.gateway.subscribeSecurityState).toHaveBeenCalledOnce());
+    fireEvent.change(peer, { target: { value: '@peer:test' } });
+    vi.useFakeTimers();
+    try {
+      act(() => { fixture.security('unverified'); fixture.security('ready'); vi.advanceTimersByTime(5_000); });
+      expect((screen.getByLabelText('One peer') as HTMLInputElement).value).toBe('@peer:test');
+      act(() => { fixture.security('unverified'); fixture.security('unverified'); vi.advanceTimersByTime(1_499); }); expect(screen.queryByLabelText('One peer')).not.toBeNull();
+      act(() => { vi.advanceTimersByTime(1); }); expect(screen.queryByLabelText('One peer')).toBeNull();
+      act(() => { fixture.security('ready'); }); expect(screen.queryByLabelText('One peer')).not.toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
 
   it('deliberately reveals exactly the four local references before a room is selected, then conceals them', async () => {
     const fixture = mountedRuntime();

@@ -14,6 +14,10 @@ describe('exact verification wire validator', () => {
     expect(validateVerificationEnvelope(related('m.key.verification.ready'), relationContext())?.kind).toBe('ready');
     expect(validateVerificationEnvelope(related('m.key.verification.start'), relationContext())?.kind).toBe('start');
   });
+  it("accepts the reader's own joined membership and no other unsigned membership", () => {
+    expect(validateVerificationEnvelope({ ...request(), unsigned: { age: 0, membership: 'join' } }, context)?.kind).toBe('request');
+    for (const membership of ['leave', 'invite', '', null, { membership: 'join' }]) invalid({ ...request(), unsigned: { age: 0, membership } });
+  });
   it('rejects every request envelope/content field mutation and unknown fields', () => {
     for (const mutate of [
       (e: VerificationEnvelope) => ({ ...e, type: 'wrong' }), (e: VerificationEnvelope) => ({ ...e, sender: '@wrong:test' }), (e: VerificationEnvelope) => ({ ...e, eventId: 'bad' }), (e: VerificationEnvelope) => ({ ...e, originServerTs: -1 }), (e: VerificationEnvelope) => ({ ...e, roomId: '!wrong:test' }), (e: VerificationEnvelope) => ({ ...e, unsigned: { nope: 1 } }), (e: VerificationEnvelope) => ({ ...e, extra: true }),
@@ -24,6 +28,11 @@ describe('exact verification wire validator', () => {
     expect(validateVerificationEnvelope({ ...request(), originServerTs: now + 300_000 }, context)).toBeDefined();
     invalid({ ...request(), originServerTs: now - 600_001 }); invalid({ ...request(), originServerTs: now + 300_001 });
     expect(validateVerificationEnvelope({ ...request(), sender: '@me:test', content: { ...(request().content as object), to: '@peer:test', from_device: 'LOCAL', body: '@me:test is requesting to verify your key, but your client does not support in-chat key verification. You will need to use legacy key verification to verify keys.' } }, { ...context, expectedSender: '@me:test', expectedSenderDeviceId: 'LOCAL', expectedRecipient: '@peer:test', direction: 'outgoing' })).toBeDefined();
+  });
+  it('accepts the three checksum methods the SDK offers, but only with the current one', () => {
+    const start = related('m.key.verification.start'); const offer = (message_authentication_codes: string[]) => ({ ...start, content: { ...(start.content as object), message_authentication_codes } });
+    expect(validateVerificationEnvelope(offer(['hkdf-hmac-sha256', 'hkdf-hmac-sha256.v2', 'org.matrix.msc3783.hkdf-hmac-sha256']), relationContext())?.kind).toBe('start');
+    for (const codes of [['hkdf-hmac-sha256'], ['org.matrix.msc3783.hkdf-hmac-sha256'], ['hkdf-hmac-sha256.v2', 'hmac-sha256']]) invalid(offer(codes), relationContext());
   });
   it('rejects relation, no-to violations, duplicates, unsupported subsets, and reused start identity', () => {
     for (const mutate of [
