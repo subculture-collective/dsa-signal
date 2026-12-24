@@ -106,7 +106,7 @@ identity without decrypting/exporting them; Task 11 owns that recovery flow.
 
 | Public identity | Matching private state | Result |
 | --- | --- | --- |
-| Absent | No Rust DB history, no durable prior attempt, only the current device, and no local or Secret Storage private state | Atomically mark `pending-uia`, bootstrap once with `setupNewCrossSigning:false`, complete delegated-auth/UIA, refresh, require all three exact published/local key IDs and signatures, then mark `published`. |
+| Absent | No Rust DB history, no durable prior attempt, no published device other than the current one, and no local or Secret Storage private state | Atomically mark `pending-uia`, bootstrap once with `setupNewCrossSigning:false`, complete delegated-auth/UIA, refresh, require all three exact published/local key IDs and signatures, then mark `published`. |
 | Present | Ready and matching, Secret Storage absent, with durable disposition `never-attempted` or `published` | Reuse; never bootstrap/reset. |
 | Present | Missing, unavailable, or mismatched | `recovery-required`; Task 11 owns recovery. |
 | Absent | Complete-but-unpublished local keys, any Secret Storage cross-signing material, partial local state, durable `pending-uia`, prior UIA failure, or post-bootstrap mismatch | Atomically mark `recovery-required`; no automatic retry. |
