@@ -107,6 +107,11 @@ Compose files pass them through. Leave one empty or unset for the default.
   tokens or query strings in an address. A value of the wrong shape stops the
   page from loading.
 
+`VITE_MEMBERSHIP_URL` is another build-time setting: the HTTPS origin of the
+organization's membership service. Without it, people can sign in but nobody is
+admitted. See
+[credential delivery](docs/reference/identity-and-entitlement-contract.md#credential-delivery).
+
 To try sign-in locally against dsa-proto's local Foundation, run `make suite-up`
 there and then here. See
 [the local topology runbook](docs/runbooks/matrix-local.md#sign-in-against-the-local-foundation).

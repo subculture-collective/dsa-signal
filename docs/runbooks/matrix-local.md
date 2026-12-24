@@ -234,7 +234,8 @@ must be free, so stop any other run of this topology first.
 
 `deploy/local/suite.compose.yaml` is the overlay. It sets `FOUNDATION_BASE_URL`
 for the API and the web build, mounts the CA into the API container and points
-`NODE_EXTRA_CA_CERTS` at it, and joins the API to `slate-suite`.
+`NODE_EXTRA_CA_CERTS` at it, joins the API to `slate-suite` and accepts a
+provisional policy.
 
 Expected results:
 
@@ -244,10 +245,29 @@ Expected results:
 | `POST /v1/entitlements/challenges` without a session | `401` | `rejected` |
 | `POST /v1/entitlements/challenges` with a session | `503` | `unavailable` |
 
-The `503` is correct. No membership issuer exists, and the Foundation cannot
-report a policy in the temporary namespace as `official`, so no valid issuer
-policy can exist yet and nobody can be admitted. The generated policy root has
-no private key on disk, so a policy cannot be signed for this stack either.
+The `503` is correct here. The generated policy root has no private key on disk,
+so no issuer policy can be signed for this stack and nobody can be admitted.
+
+### Admit a test member
+
+A membership service can sign a policy for this stack. Put two files in one
+folder and pass it as `SUITE_ISSUER`:
+
+- `policy.jws`: a signed issuer policy that is valid now. Its `policyUri` is a
+  record that the local Foundation reports as verified.
+- `chat.env`: `ROOT_DIDS`, `ROOT_PUBLIC_JWKS` and `AUTHORITY_POLICY_VERSION` for
+  that policy, `POLICY_MAX_STALENESS_SECONDS` if the policy is valid for longer
+  than 300 seconds, and `VITE_MEMBERSHIP_URL`, the service's origin.
+
+```sh
+make suite-up SUITE_ISSUER=/absolute/path/to/folder
+```
+
+This builds the web app with the membership step, then loads the policy with
+`refresh-policy`. The overlay sets `ALLOW_PROVISIONAL_AUTHORITY=test-only`,
+because the Foundation never reports a policy in its temporary namespace as
+`official`. Production refuses that setting. `make suite-test` expects a stack
+without `SUITE_ISSUER`.
 
 ## Data, backup, rotation, and rollback
 
