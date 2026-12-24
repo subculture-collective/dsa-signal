@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { chatName } from '../../matrix/identifiers';
 import type { DirectConversation, DirectTrustState, MatrixGateway, MatrixRoomId, MatrixTransactionId, TimelineTextMessage, VerificationState } from '../../matrix';
 
 export const deliveryCopy: Record<TimelineTextMessage['delivery'], string> = {
-  decrypting: 'Decrypting message…',
-  'decryption-failed': 'Message could not be decrypted.',
-  'local-pending': 'Homeserver acceptance is unknown. Do not assume this message was sent or delivered.',
-  'homeserver-accepted': 'Accepted by homeserver — not a delivery or read confirmation.',
-  synced: 'Synced',
-  failed: 'Message was not sent. Try again when the secure line is ready.',
+  decrypting: 'Decrypting…',
+  'decryption-failed': 'This message could not be decrypted.',
+  'local-pending': 'Sending…',
+  'homeserver-accepted': 'Sent',
+  synced: 'Sent',
+  failed: 'Not sent',
 };
 
 export interface PendingTextAttempt {
@@ -31,17 +32,15 @@ export const createTransactionId = (): MatrixTransactionId => {
 };
 
 export function TrustWarnings({ trust }: { readonly trust?: DirectTrustState }) {
-  if (!trust) return <p className="text-sm text-ink-muted">Checking the secure line before text sending is available.</p>;
+  if (!trust) return <p className="text-sm text-ink-muted">Checking the encryption…</p>;
   const peer = trust.peer; const warnings: string[] = [];
-  if (!peer.identityKnown) warnings.push('This person’s identity is unknown. Approve their identity before sending.');
-  if (peer.awaitingApproval) warnings.push('Identity approval is required before sending.');
-  if (!peer.crossSigningVerified) warnings.push('This person’s cross-signing identity is not verified. Complete verification before sending.');
-  if (peer.devices.some(device => !device.known)) warnings.push('A new or unknown device needs verification before sending.');
-  if (peer.devices.some(device => device.known && !device.verified)) warnings.push('An unverified device needs verification before sending.');
-  if (peer.devices.some(device => device.known && !device.ownerSigned)) warnings.push('A device is missing identity approval before sending.');
-  if (!warnings.length && !trust.sendReady) warnings.push('The secure line is not ready to send. Keep verification active and wait for a fresh trust check.');
-  if (!warnings.length) return <p className="text-sm font-bold text-ok-text">All visible trust checks are ready for encrypted text sending.</p>;
-  return <ul aria-label="Security requirements" className="space-y-2 text-sm leading-5 text-warn-text">{warnings.map(warning => <li key={warning} className="border-l-4 border-warn-text pl-3">{warning}</li>)}</ul>;
+  if (!peer.identityKnown) warnings.push('Chat does not know this person’s encryption keys yet. They have to sign in to chat first.');
+  else if (peer.awaitingApproval) warnings.push('This person’s encryption keys changed. Compare emoji again before you write.');
+  else if (!peer.crossSigningVerified) warnings.push('You have not verified this person yet. Compare emoji before you write.');
+  else if (peer.devices.some(device => !device.known || !device.verified || !device.ownerSigned)) warnings.push('This person uses a device that they have not confirmed themselves.');
+  if (!warnings.length && !trust.sendReady) warnings.push('Checking the encryption again…');
+  if (!warnings.length) return <p className="text-sm font-bold text-ok-text">You have verified this person. Messages are encrypted for the two of you.</p>;
+  return <ul aria-label="Before you can write" className="space-y-2 text-sm leading-5 text-warn-text">{warnings.map(warning => <li key={warning} className="border-l-4 border-warn-text pl-3">{warning}</li>)}</ul>;
 }
 
 export function VerificationFlow({ conversation, verification, verified, gateway, announce }: { readonly conversation: DirectConversation; readonly verification?: VerificationState; readonly verified: boolean; readonly gateway: MatrixGateway; readonly announce: (copy: string) => void }) {
@@ -53,23 +52,24 @@ export function VerificationFlow({ conversation, verification, verified, gateway
   const request = { roomId: conversation.roomId, peerUserId: conversation.peerUserId, roomEpoch: conversation.roomEpoch };
   const invoke = (next: string, command: () => Promise<void>) => {
     if (action || usedActions.current.has(next)) return;
-    usedActions.current.add(next); setAction(next); announce('Verification operation in progress.');
-    void command().then(() => announce('Verification operation submitted. Wait for the secure-line update.')).catch(() => { usedActions.current.delete(next); announce('Verification operation could not continue. You can try again.'); }).finally(() => setAction(undefined));
+    usedActions.current.add(next); setAction(next); announce('Working…');
+    void command().then(() => announce('')).catch(() => { usedActions.current.delete(next); announce('That did not work. Try again.'); }).finally(() => setAction(undefined));
   };
   const button = (label: string, actionName: string, command: () => Promise<void>, tone = 'border-brand-text bg-brand-text text-on-brand') => <button type="button" disabled={Boolean(action) || usedActions.current.has(actionName)} onClick={() => invoke(actionName, command)} className={`border-2 px-3 py-2 text-sm font-black uppercase ${tone} disabled:cursor-not-allowed disabled:opacity-60`}>{action === actionName ? 'Working…' : label}</button>;
   const ended = phase === 'cancelled' || phase === 'failed';
-  if (phase === 'done') return <p className="text-sm font-bold">Verification done. Comparison values have been cleared.</p>;
-  if (verified && (phase === 'idle' || ended)) return <p className="text-sm font-bold">You have verified this person.</p>;
-  return <section aria-labelledby="verification-heading" className="border-2 border-ink bg-surface p-4"><h3 id="verification-heading" className="font-mono text-sm font-black uppercase">Identity comparison</h3>
-    {ended && <p className="mt-2 text-sm font-bold">Verification {phase}. Comparison values have been cleared.</p>}
-    {(phase === 'idle' || ended) && <><p className="mt-2 text-sm">Start a person-to-person comparison for this secure line.</p><div className="mt-3">{button('Request verification', 'initiate', () => gateway.initiateSas(request), 'border-brand-text bg-brand-text text-on-brand')}</div></>}
-    {phase === 'requested' && verification?.direction === 'incoming' && <><p className="mt-2 text-sm font-bold">This person requested identity verification. Accept only if you intend to compare with them.</p><div className="mt-3 flex gap-2">{button('Accept request', 'accept', () => gateway.acceptSas(request), 'border-brand-text bg-brand-text text-on-brand')}{button('Cancel', 'cancel', () => gateway.cancelSas(request), 'border-line bg-surface-raised text-ink')}</div></>}
-    {phase === 'requested' && verification?.direction === 'outgoing' && <><p className="mt-2 text-sm">Verification requested. Wait for the other person to make their line ready.</p><div className="mt-3">{button('Cancel request', 'cancel', () => gateway.cancelSas(request), 'border-line bg-surface-raised text-ink')}</div></>}
-    {phase === 'accepted' && <p className="mt-2 text-sm">Request accepted. Wait until the secure line is ready to start comparison.</p>}
-    {phase === 'ready' && <><p className="mt-2 text-sm">Both sides are ready. The secure line is starting the comparison; wait for the temporary values before confirming anything.</p><div className="mt-3">{button('Cancel', 'cancel', () => gateway.cancelSas(request), 'border-line bg-surface-raised text-ink')}</div></>}
-    {phase === 'started' && <p className="mt-2 text-sm">Preparing a temporary comparison. Do not approve anything yet.</p>}
-    {phase === 'sas-shown' && sas && <div className="mt-3"><p className="text-sm font-bold">Compare every symbol and number with the other person using a separate trusted channel. Confirm only when every value matches exactly.</p><ol aria-label="Emoji comparison" className="mt-3 grid grid-cols-3 gap-2">{sas.emojis.map(item => <li key={`${item.emoji}-${item.label}`} className="border-2 border-line p-2 text-center"><span aria-hidden="true" className="block text-2xl">{item.emoji}</span><span className="text-xs font-bold">{item.label}</span></li>)}</ol><p className="mt-3 font-mono text-lg font-black" aria-label={`Decimal comparison: ${sas.decimals.join(', ')}`}>{sas.decimals.join(' · ')}</p><div className="mt-4 flex flex-wrap gap-2">{button('They match — confirm', 'confirm', () => gateway.confirmSas(request), 'border-brand-text bg-brand-text text-on-brand')}{button('They do not match', 'mismatch', () => gateway.mismatchSas(request), 'border-warn-text bg-warn-tint text-warn-text')}{button('Cancel comparison', 'cancel', () => gateway.cancelSas(request), 'border-line bg-surface-raised text-ink')}</div></div>}
-    {phase === 'confirming' && <p className="mt-2 text-sm font-bold">Confirmation sent. Temporary comparison values are cleared; wait for the result.</p>}
+  if (phase === 'done' || (verified && (phase === 'idle' || ended))) return null;
+  const cancel = () => button('Cancel', 'cancel', () => gateway.cancelSas(request), 'border-line bg-surface-raised text-ink');
+  return <section aria-labelledby="verification-heading" className="border-2 border-ink bg-surface p-4"><h3 id="verification-heading" className="font-mono text-sm font-black uppercase">Compare emoji</h3>
+    {ended && <p className="mt-2 text-sm font-bold">{phase === 'failed' ? 'The comparison failed. The emoji did not match, or the connection was lost.' : 'The comparison was cancelled.'}</p>}
+    {(phase === 'idle' || ended) && (conversation.membership === 'joined'
+      ? <><p className="mt-2 text-sm">This proves that nobody reads along. Call the other person or meet them, then start.</p><div className="mt-3">{button('Start comparing', 'initiate', () => gateway.initiateSas(request))}</div></>
+      : <p className="mt-2 text-sm">You can compare emoji when the other person has joined.</p>)}
+    {phase === 'requested' && verification?.direction === 'incoming' && <><p className="mt-2 text-sm font-bold">This person wants to compare emoji with you. Call them or meet them first.</p><div className="mt-3 flex gap-2">{button('Accept', 'accept', () => gateway.acceptSas(request))}{cancel()}</div></>}
+    {phase === 'requested' && verification?.direction === 'outgoing' && <><p className="mt-2 text-sm">Waiting for the other person to accept.</p><div className="mt-3">{cancel()}</div></>}
+    {(phase === 'accepted' || phase === 'ready' || phase === 'started') && <p className="mt-2 text-sm">Preparing the emoji…</p>}
+    {phase === 'ready' && <div className="mt-3">{cancel()}</div>}
+    {phase === 'sas-shown' && sas && <div className="mt-3"><p className="text-sm font-bold">Call the other person or meet them. Do both screens show the same emoji in the same order?</p><ol aria-label="Emoji comparison" className="mt-3 grid grid-cols-3 gap-2">{sas.emojis.map(item => <li key={`${item.emoji}-${item.label}`} className="border-2 border-line p-2 text-center"><span aria-hidden="true" className="block text-2xl">{item.emoji}</span><span className="text-xs font-bold">{item.label}</span></li>)}</ol><p className="mt-3 font-mono text-lg font-black" aria-label={`Decimal comparison: ${sas.decimals.join(', ')}`}>{sas.decimals.join(' · ')}</p><div className="mt-4 flex flex-wrap gap-2">{button('They match', 'confirm', () => gateway.confirmSas(request), 'border-brand-text bg-brand-text text-on-brand')}{button('They do not match', 'mismatch', () => gateway.mismatchSas(request), 'border-warn-text bg-warn-tint text-warn-text')}{button('Cancel', 'cancel', () => gateway.cancelSas(request), 'border-line bg-surface-raised text-ink')}</div></div>}
+    {phase === 'confirming' && <p className="mt-2 text-sm font-bold">Waiting for the other person to confirm.</p>}
   </section>;
 }
 
@@ -109,7 +109,7 @@ export function ConversationView({ conversation, gateway, pendingAttempt, onPend
         verification: next => { if (active && next.roomId === roomId && next.peerUserId === conversation.peerUserId && next.roomEpoch === conversation.roomEpoch) setVerification(next); },
       });
       return () => { active = false; feeds.stop(); };
-    } catch { if (active) setNotice('The secure line could not be updated. Try refreshing before taking another action.'); return () => { active = false; }; }
+    } catch { if (active) setNotice('The conversation could not be loaded. Reload this page.'); return () => { active = false; }; }
   }, [gateway, identity]);
   const currentAttempt = pendingAttempt && pendingAttempt.roomId === roomId && pendingAttempt.peerUserId === conversation.peerUserId && pendingAttempt.roomEpoch === conversation.roomEpoch ? pendingAttempt : undefined;
   const sendReady = conversation.membership === 'joined' && trust?.sendReady === true && !sending;
@@ -120,19 +120,20 @@ export function ConversationView({ conversation, gateway, pendingAttempt, onPend
     let attempt: PendingTextAttempt | undefined = currentAttempt;
     if (!attempt) {
       if (!canSend || !body.trim()) return;
-      try { attempt = { roomId, peerUserId: conversation.peerUserId, roomEpoch: conversation.roomEpoch, body, transactionId: createTransactionId() }; } catch { setNotice('A secure send identity could not be created. Text was not submitted.'); return; }
+      try { attempt = { roomId, peerUserId: conversation.peerUserId, roomEpoch: conversation.roomEpoch, body, transactionId: createTransactionId() }; } catch { setNotice('The message was not sent. Reload this page and try again.'); return; }
       // Reserve the exact transaction in shared state before transport starts.
       // A remount can therefore never launch a successor behind an untracked send.
       if (!onPendingAttempt(undefined, attempt)) return;
     }
     if (!attempt) return;
     activeAttempt.current = attempt;
-    setSending(true); setNotice(currentAttempt ? 'Retrying the same encrypted submission.' : 'Submitting encrypted text.');
-    void submitExactAttempt(gateway, attempt).then(() => { onPendingAttempt(attempt, undefined); setBody(''); setNotice('Text accepted by the homeserver — not a delivery or read confirmation.'); }).catch(() => { onPendingAttempt(attempt, attempt); setNotice('Homeserver acceptance is unknown. Keep this exact submission and retry only when ready.'); }).finally(() => { activeAttempt.current = undefined; setSending(false); });
+    setSending(true); setNotice('Sending…');
+    void submitExactAttempt(gateway, attempt).then(() => { onPendingAttempt(attempt, undefined); setBody(''); setNotice('Sent.'); }).catch(() => { onPendingAttempt(attempt, attempt); setNotice('The server did not confirm the message. Try again.'); }).finally(() => { activeAttempt.current = undefined; setSending(false); });
   };
-  return <section aria-labelledby="conversation-heading" className="border-2 border-ink bg-surface-raised p-5 shadow-[6px_6px_0_0_var(--brand-tint)] sm:p-6"><p className="font-mono text-xs font-bold tracking-[0.15em] text-brand-text">ONE-PEER DIRECT LINE</p><h2 id="conversation-heading" className="mt-2 break-all text-2xl font-black text-ink"><bdi dir="ltr" className="select-text">{conversation.peerUserId}</bdi></h2><p role="status" aria-live="polite" aria-atomic="true" className="sr-only">{notice}</p>
-    <div className="mt-5 grid gap-5 lg:grid-cols-[1.2fr_0.8fr]"><div><section aria-labelledby="timeline-heading" className="border-2 border-line bg-surface p-4"><h3 id="timeline-heading" className="font-mono text-sm font-bold uppercase">Text timeline</h3><ol className="mt-4 space-y-3">{orderedTimeline(messages).map(message => <li key={message.localId} className={`border-l-4 p-3 ${message.direction === 'outgoing' ? 'border-brand-text bg-surface-raised' : 'border-line bg-surface-raised'}`}><p className="text-xs font-black uppercase text-ink-muted">{message.direction === 'outgoing' ? 'You' : 'Peer'} · {deliveryCopy[message.delivery]}</p>{'plaintext' in message && <p className="mt-2 whitespace-pre-wrap text-sm text-ink">{message.plaintext}</p>}</li>)}</ol>{!messages.length && <p className="mt-3 text-sm text-ink-muted">No text on this line yet.</p>}</section>
-      <form onSubmit={submit} className="mt-5 border-2 border-line bg-surface p-4"><label htmlFor="direct-text" className="block text-sm font-bold">Encrypted text<textarea id="direct-text" value={body} onChange={event => setBody(event.target.value)} disabled={!canSend} rows={3} className="mt-2 block w-full border-2 border-line bg-surface p-3 text-ink disabled:cursor-not-allowed disabled:opacity-60" /></label>{currentAttempt ? <p className="mt-2 border-l-4 border-warn-text pl-3 text-xs font-bold text-warn-text">Homeserver acceptance is unknown. The composer is locked so this exact submission is not replaced.</p> : <p className="mt-2 text-xs text-ink-muted">{canSend ? 'Ready to send on this verified, joined line.' : 'Text sending is locked until the joined line and all trust checks are ready.'}</p>}<button type="submit" disabled={!sendReady || (!currentAttempt && !body.trim())} className="mt-3 border-2 border-brand-text bg-brand-text px-4 py-2 font-black uppercase text-on-brand disabled:cursor-not-allowed disabled:opacity-60">{sending ? 'Submitting…' : currentAttempt ? 'Retry exact submission' : 'Send encrypted text'}</button></form></div>
-      <aside className="space-y-5"><section aria-labelledby="trust-heading" className="border-2 border-warn-text bg-surface p-4"><h3 id="trust-heading" className="font-mono text-sm font-bold uppercase text-warn-text">Trust check</h3><div className="mt-3"><TrustWarnings trust={trust} /></div></section><VerificationFlow conversation={conversation} verification={verification} verified={trust?.peer.crossSigningVerified === true} gateway={gateway} announce={setNotice} /></aside></div>
+  const peerName = chatName(conversation.peerUserId, gateway.localUserId);
+  return <section aria-labelledby="conversation-heading" className="border-2 border-ink bg-surface-raised p-5 shadow-[6px_6px_0_0_var(--brand-tint)] sm:p-6"><h2 id="conversation-heading" className="break-all text-2xl font-black text-ink"><bdi dir="ltr" className="select-text">{peerName}</bdi></h2><p role="status" aria-live="polite" aria-atomic="true" className="sr-only">{notice}</p>
+    <div className="mt-5 grid gap-5 lg:grid-cols-[1.2fr_0.8fr]"><div><section aria-labelledby="timeline-heading" className="border-2 border-line bg-surface p-4"><h3 id="timeline-heading" className="font-mono text-sm font-bold uppercase">Messages</h3><ol className="mt-4 space-y-3">{orderedTimeline(messages).map(message => <li key={message.localId} className={`border-l-4 p-3 ${message.direction === 'outgoing' ? 'border-brand-text bg-surface-raised' : 'border-line bg-surface-raised'}`}><p className="text-xs font-bold text-ink-muted">{message.direction === 'outgoing' ? 'You' : peerName}{message.direction === 'incoming' && message.delivery === 'synced' ? '' : ` · ${deliveryCopy[message.delivery]}`}</p>{'plaintext' in message && <p className="mt-2 whitespace-pre-wrap text-sm text-ink">{message.plaintext}</p>}</li>)}</ol>{!messages.length && <p className="mt-3 text-sm text-ink-muted">No messages yet.</p>}</section>
+      <form onSubmit={submit} className="mt-5 border-2 border-line bg-surface p-4"><label htmlFor="direct-text" className="block text-sm font-bold">Message<textarea id="direct-text" value={body} onChange={event => setBody(event.target.value)} disabled={!canSend} rows={3} className="mt-2 block w-full border-2 border-line bg-surface p-3 text-ink disabled:cursor-not-allowed disabled:opacity-60" /></label>{currentAttempt ? <p className="mt-2 border-l-4 border-warn-text pl-3 text-xs font-bold text-warn-text">The server did not confirm this message. Try again to send the same message.</p> : <p className="mt-2 text-xs text-ink-muted">{canSend ? 'Only the two of you can read this.' : conversation.membership !== 'joined' ? 'You can write when the other person has joined and you have compared emoji.' : 'You can write when you have compared emoji.'}</p>}<button type="submit" disabled={!sendReady || (!currentAttempt && !body.trim())} className="mt-3 border-2 border-brand-text bg-brand-text px-4 py-2 font-black uppercase text-on-brand disabled:cursor-not-allowed disabled:opacity-60">{sending ? 'Sending…' : currentAttempt ? 'Try again' : 'Send'}</button></form></div>
+      <aside className="space-y-5"><section aria-labelledby="trust-heading" className="border-2 border-line bg-surface p-4"><h3 id="trust-heading" className="font-mono text-sm font-bold uppercase">Encryption</h3><div className="mt-3"><TrustWarnings trust={trust} /></div></section><VerificationFlow conversation={conversation} verification={verification} verified={trust?.peer.crossSigningVerified === true} gateway={gateway} announce={setNotice} /></aside></div>
   </section>;
 }

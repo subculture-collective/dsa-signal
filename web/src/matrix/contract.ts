@@ -5,8 +5,9 @@ export type MatrixEventId = string & { readonly __matrixEventId: unique symbol }
 export type MatrixDeviceId = string & { readonly __matrixDeviceId: unique symbol };
 export type MatrixTransactionId = string & { readonly __matrixTransactionId: unique symbol };
 
-/** `ready` is emitted only after the local device clears the encryption policy. */
-export type MatrixSecurityState = 'starting' | 'follower' | 'unverified' | 'blocked' | 'ready' | 'failed' | 'stopped';
+/** `ready` is emitted only after the local device clears the encryption policy.
+ * `recovery-required` means the account's keys belong to another browser. */
+export type MatrixSecurityState = 'starting' | 'follower' | 'unverified' | 'blocked' | 'recovery-required' | 'ready' | 'failed' | 'stopped';
 
 export interface CreateEncryptedRoomRequest {
   readonly name: string;
@@ -41,6 +42,8 @@ export interface DirectConversationIdentity {
   readonly peerUserId: MatrixUserId;
   readonly roomEpoch: number;
 }
+/** An unanswered invitation to a room that this app would join. */
+export interface DirectInvitation { readonly roomId: MatrixRoomId; readonly inviterUserId: MatrixUserId; }
 export interface DirectConversationRequest { readonly peerUserId: MatrixUserId; }
 export type TextDirection = 'incoming' | 'outgoing';
 export type TextDeliveryState = 'decrypting' | 'local-pending' | 'homeserver-accepted' | 'synced' | 'failed' | 'decryption-failed';
@@ -71,6 +74,7 @@ export type VerificationState =
   | (VerificationStateBase & { readonly phase: Exclude<SasVerificationPhase, 'sas-shown'>; readonly sas?: never });
 export type VerificationRequest = DirectConversationIdentity;
 export type DirectConversationListener = (conversations: readonly DirectConversation[]) => void;
+export type DirectInvitationListener = (invitations: readonly DirectInvitation[]) => void;
 export type TimelineListener = (messages: readonly TimelineTextMessage[]) => void;
 export type DirectTrustListener = (trust: DirectTrustState) => void;
 export type VerificationListener = (verification: VerificationState) => void;
@@ -80,6 +84,7 @@ export type VerificationListener = (verification: VerificationState) => void;
  * message transport is deliberately outside Phase 1.
  */
 export interface MatrixGateway {
+  readonly localUserId: MatrixUserId;
   start(): Promise<void>;
   stop(): Promise<void>;
   subscribeSecurityState(listener: MatrixSecurityStateListener): MatrixUnsubscribe;
@@ -87,6 +92,7 @@ export interface MatrixGateway {
   createEncryptedRoom(request: CreateEncryptedRoomRequest): Promise<MatrixRoomId>;
   joinEncryptedRoom(request: JoinEncryptedRoomRequest): Promise<MatrixRoomId>;
   subscribeDirectConversations(listener: DirectConversationListener): MatrixUnsubscribe;
+  subscribeDirectInvitations(listener: DirectInvitationListener): MatrixUnsubscribe;
   createDirectConversation(request: DirectConversationRequest): Promise<DirectConversation>;
   joinDirectConversation(request: JoinEncryptedRoomRequest): Promise<DirectConversation>;
   subscribeTimeline(identity: DirectConversationIdentity, listener: TimelineListener): MatrixUnsubscribe;

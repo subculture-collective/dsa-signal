@@ -35,7 +35,7 @@ const events = [
   { getType: () => 'm.room.encryption', getStateKey: () => '', getContent: () => ({ algorithm: 'm.megolm.v1.aes-sha2' }) },
   { getType: () => 'm.room.history_visibility', getStateKey: () => '', getContent: () => ({ history_visibility: 'joined' }) },
 ];
-const room = (membership = 'join', targets = [{ userId: '@me:test', membership: 'join' }]) => ({ roomId: '!r:test', getMyMembership: () => membership, currentState: { getStateEvents: (type: string) => events.filter(event => event.getType() === type) }, getEncryptionTargetMembers: async () => targets });
+const room = (membership = 'join', targets = [{ userId: '@me:test', membership: 'join' }]) => ({ roomId: '!r:test', getMember: () => ({ events: { member: { getSender: () => '@peer:test' } } }), getMyMembership: () => membership, currentState: { getStateEvents: (type: string) => events.filter(event => event.getType() === type) }, getEncryptionTargetMembers: async () => targets });
 const deterministicRoomClock = (): { now(): number; sleep(milliseconds: number): Promise<void> } => { let now = 0; return { now: () => now, sleep: async milliseconds => { now += milliseconds; } }; };
 /** All adapter fixtures use an active-session-bound, already-published record. */
 const strictStore = () => ({ getBootstrapDisposition: async (locator: { profileId: string }) => { expect(locator).toEqual({ profileId: session.profileId }); return { profileId: session.profileId, state: 'published' as const, generation: 1 }; }, compareAndSetBootstrapDisposition: async () => { throw new Error('published fixture must not mutate'); }, rebaseUnresolvedOutbox: async () => 0, listUnresolvedTextOutboxRecords: async () => [], getSyncGeneration: async () => ({ profileId: session.profileId, syncGeneration: 0 }), incrementSyncGeneration: async () => ({ profileId: session.profileId, syncGeneration: 1 }), getTextOutboxRecord: async () => undefined, createTextOutboxRecord: async () => true, consumeOutboxRetry: async () => undefined, markOutboxIndeterminate: async () => undefined, recordOutboxAcceptance: async () => ({ kind: 'missing' as const }), reconcileOutboxRemoteEcho: async () => ({ kind: 'missing' as const }) });
@@ -65,11 +65,11 @@ const startAdapterFixture = async (overrides: Partial<{ create: () => Promise<un
   // Mirrors the line's own counter: only room and membership events move it.
   let fixtureEpoch = 0; const store = (overrides.store ?? strictStore()) as Record<string, unknown>;
   const emit = (event: string, ...values: never[]): void => { if (['room', 'member'].includes(event)) fixtureEpoch += 1; for (const listener of listeners.get(event) ?? []) listener(...values); };
-  const exact = (membership = 'join', id = '!r:test', targets = [{ userId: '@me:test', membership: 'join' }]) => ({ roomId: id, getMyMembership: () => membership, currentState: { getStateEvents: (type: string) => events.filter(value => value.getType() === type) }, getEncryptionTargetMembers: async () => targets });
+  const exact = (membership = 'join', id = '!r:test', targets = [{ userId: '@me:test', membership: 'join' }]) => ({ roomId: id, getMember: () => undefined, getMyMembership: () => membership, currentState: { getStateEvents: (type: string) => events.filter(value => value.getType() === type) }, getEncryptionTargetMembers: async () => targets });
   const hasPreRoom = 'preRoom' in overrides; let preRoom: unknown = hasPreRoom ? overrides.preRoom : exact('invite'); let postRoom: unknown = 'postRoom' in overrides ? overrides.postRoom : exact(); let joined = false;
   const trusted = async () => ({ signedByOwner: true, crossSigningVerified: true, isVerified: () => true }); let booted = false; let postStatusChecks = 0;
   const crypto = validCrypto({ getDeviceVerificationStatus: async (_userId: string, deviceId: string) => booted && overrides.postStatus !== undefined && postStatusChecks++ > 0 ? overrides.postStatus() : deviceId === session.deviceId ? trusted() : (overrides.postStatus ?? trusted)(), getUserDeviceInfo: async () => booted && overrides.devices !== undefined ? overrides.devices : new Map([[session.userId, new Map([[session.deviceId, currentDevice()]])]]), isEncryptionEnabledInRoom: async () => 'encryption' in overrides ? overrides.encryption : true, ...overrides.crypto });
-  const join = overrides.join ?? (async () => ({ roomId: '!r:test' })); const raw = { on, initRustCrypto: async () => {}, getCrypto: () => crypto, downloadKeysForUsers: async (users: string[]) => 'download' in overrides ? overrides.download!(users) : publishedResponse(), startClient: () => {}, stopClient: async () => {}, createRoom: vi.fn(overrides.create ?? (async () => ({ room_id: '!r:test' }))), joinRoom: vi.fn(async () => { const result = await join(); joined = true; return result; }), getRoom: (id: string) => 'getRoom' in overrides ? overrides.getRoom!(id) : (hasPreRoom && !joined ? preRoom : postRoom), getRooms: () => [postRoom] };
+  const join = overrides.join ?? (async () => ({ roomId: '!r:test' })); const raw = { on, initRustCrypto: async () => {}, getCrypto: () => crypto, downloadKeysForUsers: async (users: string[]) => 'download' in overrides ? overrides.download!(users) : publishedResponse(), startClient: () => {}, stopClient: async () => {}, createRoom: vi.fn(overrides.create ?? (async () => ({ room_id: '!r:test' }))), joinRoom: vi.fn(async () => { const result = await join(); joined = true; return result; }), getRoom: (id: string) => 'getRoom' in overrides ? overrides.getRoom!(id) : (hasPreRoom && !joined ? preRoom : postRoom), getRooms: () => [preRoom, postRoom].filter(Boolean), getProfileInfo: vi.fn(async () => ({})) };
   const controller = new AbortController(); sdk.createClient.mockReturnValue(raw); const operation = createSdkBootstrapPort(async () => ({ accessToken: 'a', expiry: new Date() }), { store: store as never, roomClock: deterministicRoomClock(), ...(overrides.sasScheduler === undefined ? {} : { sasScheduler: overrides.sasScheduler }), verifyRawChain: async () => true }).begin(session, controller.signal);
   // Recovery consumes raw wire history during readiness, so index it before sync.
   for (const event of overrides.timeline ?? []) emit('timeline', event as never);
@@ -491,6 +491,24 @@ describe('Matrix SDK adapter', () => {
       await expect(opened, action).resolves.toMatchObject({ peerUserId: '@peer:test' }); expect(late).toBe(0);
       await vi.waitFor(() => expect(security.at(-1)).toBe('ready'));
     }
+  });
+  it('lists only invitations that it would join, and drops them once answered', async () => {
+    const open = { ...room('invite'), roomId: '!open:test', currentState: { getStateEvents: () => [] } }; const nameless = { ...room('invite'), roomId: '!nameless:test', getMember: () => undefined };
+    let membership = 'invite'; const invited = { ...room('invite'), getMyMembership: () => membership };
+    const fixture = await startAdapterFixture({ preRoom: undefined, postRoom: undefined });
+    const seen: (readonly import('../contract').DirectInvitation[])[] = []; fixture.operation.gateway!.subscribeDirectInvitations(next => seen.push(next));
+    expect(seen).toEqual([[]]);
+    fixture.raw.getRooms = () => [open, nameless, invited];
+    fixture.emit('sync', 'SYNCING' as never); fixture.emit('sync', 'SYNCING' as never);
+    expect(seen).toEqual([[], [{ roomId: '!r:test', inviterUserId: '@peer:test' }]]);
+    membership = 'join'; fixture.emit('member');
+    expect(seen.at(-1)).toEqual([]);
+  });
+  it('does not invite a name that the server does not know', async () => {
+    const fixture = await startAdapterFixture();
+    fixture.raw.getProfileInfo.mockRejectedValueOnce(new Error('M_NOT_FOUND'));
+    await expect(fixture.operation.gateway!.createDirectConversation({ peerUserId: '@typo:test' as never })).rejects.toThrow();
+    expect(fixture.raw.createRoom).not.toHaveBeenCalled();
   });
   it('admits a direct room only with the exact active self/peer pair', async () => {
     const members = [{ userId: '@me:test', membership: 'join' }, { userId: '@peer:test', membership: 'invite' }];

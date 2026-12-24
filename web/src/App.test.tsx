@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import App, { applyPendingAttemptCas, ConversationList, RehearsalReferences, RoomControls } from './App';
+import App, { applyPendingAttemptCas, ConversationList, TechnicalDetails, RoomControls } from './App';
 import type { PendingTextAttempt } from './features/conversations/ConversationView';
 import type { IdentityOutcome, IdentitySignInPort } from './auth/identity-handoff';
 import type { DirectConversation, DirectTrustState, MatrixGateway, MatrixRuntime, VerificationState } from './matrix';
@@ -31,6 +31,8 @@ describe('App mounted conversation identity boundaries', () => {
     let verificationListener!: (next: VerificationState) => void;
     const stops = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
     const gateway = {
+      localUserId: '@self:own.test',
+      subscribeDirectInvitations: vi.fn(() => () => undefined),
       subscribeSecurityState: vi.fn(() => stops[0]),
       subscribeDirectConversations: vi.fn(listener => { conversationsListener = listener; return stops[1]; }),
       subscribeTimeline: vi.fn(() => stops[2]),
@@ -46,7 +48,7 @@ describe('App mounted conversation identity boundaries', () => {
     await waitFor(() => expect(gateway.subscribeDirectTrust).toHaveBeenCalledOnce());
     await waitFor(() => expect(gateway.subscribeVerification).toHaveBeenCalledOnce());
     trustListener(trust(first));
-    const composer = screen.getByLabelText('Encrypted text');
+    const composer = screen.getByLabelText('Message');
     await waitFor(() => expect((composer as HTMLTextAreaElement).disabled).toBe(false));
     fireEvent.change(composer, { target: { value: 'old draft' } });
     verificationListener({ roomId: first.roomId, peerUserId: first.peerUserId, roomEpoch: first.roomEpoch, direction: 'incoming', phase: 'sas-shown', sas: { emojis: [{ emoji: '🐙', label: 'octopus' }], decimals: [123, 456, 789] } });
@@ -55,8 +57,8 @@ describe('App mounted conversation identity boundaries', () => {
     conversationsListener([changed]);
     await screen.findByRole('heading', { name: '@second:test' });
     expect(screen.queryByText('🐙')).toBeNull();
-    expect((screen.getByLabelText('Encrypted text') as HTMLTextAreaElement).value).toBe('');
-    expect((screen.getByLabelText('Encrypted text') as HTMLTextAreaElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('');
+    expect((screen.getByLabelText('Message') as HTMLTextAreaElement).disabled).toBe(true);
     expect(screen.queryByDisplayValue('old draft')).toBeNull();
     view.unmount();
     expect(stops[0]).toHaveBeenCalledOnce();
@@ -79,6 +81,8 @@ describe('App mounted conversation identity boundaries', () => {
       .mockRejectedValueOnce(new Error('epoch two indeterminate'))
       .mockResolvedValueOnce(undefined);
     const gateway = {
+      localUserId: '@self:own.test',
+      subscribeDirectInvitations: vi.fn(() => () => undefined),
       subscribeSecurityState: vi.fn(() => () => undefined),
       subscribeDirectConversations: vi.fn(listener => { conversationsListener = listener; return () => undefined; }),
       subscribeTimeline: vi.fn(() => () => undefined),
@@ -95,10 +99,10 @@ describe('App mounted conversation identity boundaries', () => {
     await screen.findByRole('heading', { name: '@same-peer:test' });
     await waitFor(() => expect(gateway.subscribeDirectTrust).toHaveBeenCalledOnce());
     trustListener(trust(epochOne));
-    const epochOneComposer = screen.getByLabelText('Encrypted text');
+    const epochOneComposer = screen.getByLabelText('Message');
     await waitFor(() => expect((epochOneComposer as HTMLTextAreaElement).disabled).toBe(false));
     fireEvent.change(epochOneComposer, { target: { value: 'epoch one text' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Send encrypted text' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(sendDirectText).toHaveBeenCalledOnce());
 
     // Remove and remount the exact same identity while its first transport is
@@ -109,16 +113,16 @@ describe('App mounted conversation identity boundaries', () => {
     conversationsListener([epochTwo]);
     await waitFor(() => expect(gateway.subscribeDirectTrust).toHaveBeenCalledTimes(2));
     trustListener(trust(epochTwo));
-    await waitFor(() => expect((screen.getByLabelText('Encrypted text') as HTMLTextAreaElement).disabled).toBe(false));
-    const epochTwoComposer = screen.getByLabelText('Encrypted text');
+    await waitFor(() => expect((screen.getByLabelText('Message') as HTMLTextAreaElement).disabled).toBe(false));
+    const epochTwoComposer = screen.getByLabelText('Message');
     fireEvent.change(epochTwoComposer, { target: { value: 'epoch two text' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Send encrypted text' }));
-    await screen.findByRole('button', { name: 'Retry exact submission' });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByRole('button', { name: 'Try again' });
     expect((epochTwoComposer as HTMLTextAreaElement).disabled).toBe(true);
 
     settleOld({ resolve: resolveOld, reject: rejectOld });
-    await waitFor(() => expect((screen.getByRole('button', { name: 'Retry exact submission' }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole('button', { name: 'Retry exact submission' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(sendDirectText).toHaveBeenCalledTimes(3));
     expect(sendDirectText.mock.calls[1][0]).toMatchObject({ roomId: epochTwo.roomId, peerUserId: epochTwo.peerUserId, roomEpoch: 1, body: 'epoch two text' });
     expect(sendDirectText.mock.calls[2][0]).toEqual(sendDirectText.mock.calls[1][0]);
@@ -127,13 +131,15 @@ describe('App mounted conversation identity boundaries', () => {
   });
 });
 
-describe('G2 rehearsal references', () => {
+describe('technical details', () => {
   const observation = { userId: '@self:test' as never, deviceId: 'DEVICE' as never, profileRef: 'a'.repeat(64), crossSigningMasterRef: 'A'.repeat(43) };
 
   const mountedRuntime = (overrides: Partial<MatrixGateway> = {}) => {
     let conversationsListener!: (next: readonly DirectConversation[]) => void;
     let securityListener!: (next: 'ready' | 'unverified' | 'blocked') => void;
     const gateway = {
+      localUserId: '@self:own.test',
+      subscribeDirectInvitations: vi.fn(() => () => undefined),
       subscribeSecurityState: vi.fn(listener => { securityListener = listener; return () => undefined; }),
       subscribeDirectConversations: vi.fn(listener => { conversationsListener = listener; return () => undefined; }),
       subscribeTimeline: vi.fn(() => () => undefined),
@@ -147,15 +153,15 @@ describe('G2 rehearsal references', () => {
 
   it('keeps typed text while readiness is proved again, and locks when the proof does not arrive', async () => {
     const fixture = mountedRuntime(); render(<App runtime={fixture.runtime} />);
-    const peer = await screen.findByLabelText('One peer') as HTMLInputElement; await waitFor(() => expect(fixture.gateway.subscribeSecurityState).toHaveBeenCalledOnce());
+    const peer = await screen.findByLabelText('Their chat name') as HTMLInputElement; await waitFor(() => expect(fixture.gateway.subscribeSecurityState).toHaveBeenCalledOnce());
     fireEvent.change(peer, { target: { value: '@peer:test' } });
     vi.useFakeTimers();
     try {
       act(() => { fixture.security('unverified'); fixture.security('ready'); vi.advanceTimersByTime(5_000); });
-      expect((screen.getByLabelText('One peer') as HTMLInputElement).value).toBe('@peer:test');
-      act(() => { fixture.security('unverified'); fixture.security('unverified'); vi.advanceTimersByTime(1_499); }); expect(screen.queryByLabelText('One peer')).not.toBeNull();
-      act(() => { vi.advanceTimersByTime(1); }); expect(screen.queryByLabelText('One peer')).toBeNull();
-      act(() => { fixture.security('ready'); }); expect(screen.queryByLabelText('One peer')).not.toBeNull();
+      expect((screen.getByLabelText('Their chat name') as HTMLInputElement).value).toBe('@peer:test');
+      act(() => { fixture.security('unverified'); fixture.security('unverified'); vi.advanceTimersByTime(1_499); }); expect(screen.queryByLabelText('Their chat name')).not.toBeNull();
+      act(() => { vi.advanceTimersByTime(1); }); expect(screen.queryByLabelText('Their chat name')).toBeNull();
+      act(() => { fixture.security('ready'); }); expect(screen.queryByLabelText('Their chat name')).not.toBeNull();
     } finally { vi.useRealTimers(); }
   });
 
@@ -163,8 +169,8 @@ describe('G2 rehearsal references', () => {
     const fixture = mountedRuntime();
     const view = render(<App runtime={fixture.runtime} />);
     await waitFor(() => expect(fixture.gateway.subscribeDirectConversations).toHaveBeenCalledOnce());
-    const show = screen.getByRole('button', { name: 'Show rehearsal references' });
-    const privacy = screen.getByText(/sensitive, linkable metadata/i);
+    const show = screen.getByRole('button', { name: 'Show technical details' });
+    const privacy = screen.getByText(/Show them only to someone who helps you/);
     expect(show.getAttribute('aria-describedby')).toBe(privacy.id);
     expect(privacy.compareDocumentPosition(show) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect((show as HTMLButtonElement).disabled).toBe(false);
@@ -177,26 +183,26 @@ describe('G2 rehearsal references', () => {
     fixture.publishConversations([line()]);
     await screen.findByRole('heading', { name: '@first:test' });
     expect(view.container.textContent).not.toContain(observation.profileRef);
-    fireEvent.click(screen.getByRole('button', { name: 'Show rehearsal references' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show technical details' }));
     await screen.findByText('Room reference');
     expect(fixture.gateway.observeLocalIdentity).toHaveBeenCalledTimes(2);
-    fireEvent.click(screen.getByRole('button', { name: 'Hide rehearsal references' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide technical details' }));
     expect(view.container.textContent).not.toContain(observation.profileRef);
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show rehearsal references' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show technical details' }));
   });
 
   it('moves focus to the newly rendered hide control after revealing references', async () => {
     const runtime = { gateway: { observeLocalIdentity: vi.fn().mockResolvedValue(observation) } } as unknown as MatrixRuntime;
-    render(<RehearsalReferences state="ready" runtime={runtime} />);
-    const show = screen.getByRole('button', { name: 'Show rehearsal references' });
+    render(<TechnicalDetails state="ready" runtime={runtime} />);
+    const show = screen.getByRole('button', { name: 'Show technical details' });
     show.focus();
     fireEvent.click(show);
-    const hide = await screen.findByRole('button', { name: 'Hide rehearsal references' });
+    const hide = await screen.findByRole('button', { name: 'Hide technical details' });
     expect(document.activeElement).toBe(hide);
   });
 
   it('bidi-isolates selectable Matrix identifiers in conversation navigation', () => {
-    render(<ConversationList conversations={[line('@peer:test')]} selectedRoomId="!shared:test" onSelect={() => undefined} />);
+    render(<ConversationList localUserId={'@self:own.test' as never} conversations={[line('@peer:test')]} selectedRoomId="!shared:test" onSelect={() => undefined} />);
     const peer = screen.getByText('@peer:test');
     expect(peer.tagName).toBe('BDI');
     expect(peer.getAttribute('dir')).toBe('ltr');
@@ -209,83 +215,99 @@ describe('G2 rehearsal references', () => {
     const fixture = mountedRuntime({ observeLocalIdentity: vi.fn().mockReturnValueOnce(delayed).mockRejectedValueOnce(new Error('private cause')) });
     const view = render(<App runtime={fixture.runtime} />);
     await waitFor(() => expect(fixture.gateway.subscribeDirectConversations).toHaveBeenCalledOnce());
-    fireEvent.click(screen.getByRole('button', { name: 'Show rehearsal references' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show technical details' }));
     fixture.publishConversations([line('@second:test', 2)]);
     await screen.findByRole('heading', { name: '@second:test' });
     resolve(observation);
     await waitFor(() => expect(view.container.textContent).not.toContain(observation.profileRef));
-    fireEvent.click(screen.getByRole('button', { name: 'Show rehearsal references' }));
-    const failure = await screen.findByText(/Rehearsal references could not be shown/);
-    expect(failure.textContent).toContain('Rehearsal references could not be shown.');
+    fireEvent.click(screen.getByRole('button', { name: 'Show technical details' }));
+    const failure = await screen.findByText(/technical details could not be shown/);
+    expect(failure.textContent).toBe('The technical details could not be shown. Try again.');
     expect(screen.queryByText('private cause')).toBeNull();
   });
 
   it('synchronously conceals revealed references when ready authority or runtime changes', async () => {
     const gateway = { observeLocalIdentity: vi.fn().mockResolvedValue(observation) } as unknown as MatrixGateway;
     const runtime = { gateway } as MatrixRuntime;
-    const view = render(<RehearsalReferences state="ready" runtime={runtime} conversation={line()} />);
-    fireEvent.click(view.getByRole('button', { name: 'Show rehearsal references' }));
+    const view = render(<TechnicalDetails state="ready" runtime={runtime} conversation={line()} />);
+    fireEvent.click(view.getByRole('button', { name: 'Show technical details' }));
     await view.findByText(observation.profileRef);
-    view.rerender(<RehearsalReferences state="blocked" runtime={runtime} conversation={line()} />);
+    view.rerender(<TechnicalDetails state="blocked" runtime={runtime} conversation={line()} />);
     expect(view.container.textContent).not.toContain(observation.profileRef);
-    view.rerender(<RehearsalReferences state="ready" runtime={runtime} conversation={line()} />);
-    fireEvent.click(view.getByRole('button', { name: 'Show rehearsal references' }));
+    view.rerender(<TechnicalDetails state="ready" runtime={runtime} conversation={line()} />);
+    fireEvent.click(view.getByRole('button', { name: 'Show technical details' }));
     await view.findByText(observation.profileRef);
-    view.rerender(<RehearsalReferences state="ready" runtime={{ gateway } as MatrixRuntime} conversation={line()} />);
+    view.rerender(<TechnicalDetails state="ready" runtime={{ gateway } as MatrixRuntime} conversation={line()} />);
     expect(view.container.textContent).not.toContain(observation.profileRef);
   });
 
-  it('uses Matrix room ID-only copy and the canonical roomId join request', async () => {
-    const joinDirectConversation = vi.fn().mockResolvedValue(line());
-    const runtime = { gateway: { joinDirectConversation } } as unknown as MatrixRuntime;
-    render(<RoomControls state="ready" runtime={runtime} />);
-    const roomId = screen.getByLabelText('Matrix room ID');
-    fireEvent.change(roomId, { target: { value: '!rehearsal:test' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Join direct conversation' }));
-    await waitFor(() => expect(joinDirectConversation).toHaveBeenCalledWith({ roomId: '!rehearsal:test' }));
-    expect(screen.getByText(/Use the Matrix room ID/i)).not.toBeNull();
-    expect(screen.queryByText(/alias/i)).toBeNull();
-  });
+  const invitation = { roomId: '!invited:own.test', inviterUserId: '@alex:own.test' } as never;
+  const roomRuntime = (gateway: object) => ({ gateway: { localUserId: '@self:own.test', ...gateway } }) as unknown as MatrixRuntime;
 
-  it('rejects malformed admissions and a mismatched join response without retaining fields or notices after authority replacement', async () => {
-    const joinDirectConversation = vi.fn().mockResolvedValue({ ...line(), roomId: '!other:test' as never });
-    const runtime = { gateway: { joinDirectConversation, createDirectConversation: vi.fn() } } as unknown as MatrixRuntime;
-    const view = render(<RoomControls state="ready" runtime={runtime} />);
-    fireEvent.change(screen.getByLabelText('One peer'), { target: { value: '@UPPER:test' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Create direct conversation' }));
-    expect(screen.getByText(/Add one peer/)).not.toBeNull();
-    fireEvent.change(screen.getByLabelText('Matrix room ID'), { target: { value: '!requested:test' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Join direct conversation' }));
+  it('joins from an invitation and reports a mismatched answer', async () => {
+    const joinDirectConversation = vi.fn().mockResolvedValueOnce({ ...line(), roomId: '!other:own.test' }).mockResolvedValueOnce({ ...line(), roomId: '!invited:own.test' });
+    render(<RoomControls state="ready" runtime={roomRuntime({ joinDirectConversation })} invitations={[invitation]} />);
+    expect(screen.getByText('@alex').tagName).toBe('BDI');
+    fireEvent.click(screen.getByRole('button', { name: 'Join @alex' }));
     await screen.findByText(/could not be joined/);
-    view.rerender(<RoomControls state="ready" runtime={{ ...runtime, gateway: runtime.gateway } as MatrixRuntime} />);
-    expect((screen.getByLabelText('Matrix room ID') as HTMLInputElement).value).toBe('');
-    expect(screen.queryByText(/could not be joined/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Join @alex' }));
+    await screen.findByText('You joined the conversation.');
+    expect(joinDirectConversation).toHaveBeenLastCalledWith({ roomId: '!invited:own.test' });
+  });
+
+  it('completes a short chat name and refuses a malformed one and the own one', async () => {
+    const createDirectConversation = vi.fn(async () => undefined);
+    render(<RoomControls state="ready" runtime={roomRuntime({ createDirectConversation })} />);
+    const invite = async (name: string) => { fireEvent.change(screen.getByLabelText('Their chat name'), { target: { value: name } }); fireEvent.click(screen.getByRole('button', { name: 'Invite' })); await act(async () => undefined); };
+    for (const name of ['', '@UPPER', '@self', 'self', 'two words']) { await invite(name); expect(screen.getByText('Enter the chat name of one other person.')).not.toBeNull(); }
+    expect(createDirectConversation).not.toHaveBeenCalled();
+    for (const name of ['alex', ' @alex ', '@alex:own.test']) { await invite(name); expect(createDirectConversation).toHaveBeenLastCalledWith({ peerUserId: '@alex:own.test' }); }
+    await invite('@alex:other.test'); expect(createDirectConversation).toHaveBeenLastCalledWith({ peerUserId: '@alex:other.test' });
   });
 
   it('StrictMode remounts filled and in-flight controls across runtime and security authority replacement', async () => {
     let resolveCreate!: () => void;
     const createDirectConversation = vi.fn(() => new Promise<void>(resolve => { resolveCreate = resolve; }));
-    const first = { gateway: { createDirectConversation, joinDirectConversation: vi.fn() } } as unknown as MatrixRuntime;
-    const second = { gateway: { createDirectConversation: vi.fn(), joinDirectConversation: vi.fn() } } as unknown as MatrixRuntime;
+    const first = roomRuntime({ createDirectConversation }); const second = roomRuntime({ createDirectConversation: vi.fn() });
+    const name = () => screen.getByLabelText('Their chat name') as HTMLInputElement;
     const view = render(<StrictMode><RoomControls state="ready" runtime={first} /></StrictMode>);
-    fireEvent.change(screen.getByLabelText('One peer'), { target: { value: '@peer:test' } });
-    fireEvent.change(screen.getByLabelText('Matrix room ID'), { target: { value: '!room:test' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Create direct conversation' }));
+    fireEvent.change(name(), { target: { value: 'alex' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Invite' }));
     await waitFor(() => expect(createDirectConversation).toHaveBeenCalledOnce());
-    expect((screen.getByLabelText('Matrix room ID') as HTMLInputElement).value).toBe('!room:test');
 
     view.rerender(<StrictMode><RoomControls state="ready" runtime={second} /></StrictMode>);
-    expect((screen.getByLabelText('One peer') as HTMLInputElement).value).toBe('');
-    expect((screen.getByLabelText('Matrix room ID') as HTMLInputElement).value).toBe('');
-    expect(screen.getByRole('button', { name: 'Create direct conversation' })).not.toHaveProperty('disabled', true);
+    expect(name().value).toBe('');
+    expect(screen.getByRole('button', { name: 'Invite' })).not.toHaveProperty('disabled', true);
     resolveCreate();
     await Promise.resolve();
-    expect(screen.queryByText('Direct conversation created.')).toBeNull();
+    expect(screen.queryByText('Invitation sent.')).toBeNull();
 
-    fireEvent.change(screen.getByLabelText('One peer'), { target: { value: '@new:test' } });
+    fireEvent.change(name(), { target: { value: 'new' } });
     view.rerender(<StrictMode><RoomControls state="blocked" runtime={second} /></StrictMode>);
+    expect(screen.queryByLabelText('Their chat name')).toBeNull();
     view.rerender(<StrictMode><RoomControls state="ready" runtime={second} /></StrictMode>);
-    expect((screen.getByLabelText('One peer') as HTMLInputElement).value).toBe('');
+    expect(name().value).toBe('');
+  });
+
+  it('warns before it signs out', async () => {
+    const fixture = mountedRuntime(); vi.mocked(fixture.runtime.logout).mockResolvedValue(undefined);
+    render(<App runtime={fixture.runtime} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    expect(screen.getByRole('alert').textContent).toContain('deletes your encryption keys');
+    fireEvent.click(screen.getByRole('button', { name: 'Stay signed in' }));
+    expect(fixture.runtime.logout).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' })); fireEvent.click(screen.getByRole('button', { name: 'Sign out anyway' }));
+    await screen.findByRole('heading', { name: 'Sign in to chat' });
+    expect(fixture.runtime.logout).toHaveBeenCalledOnce();
+  });
+
+  it('offers a reload, not a new sign-in, when chat stops itself', async () => {
+    const fixture = mountedRuntime(); render(<App runtime={fixture.runtime} />);
+    await screen.findByLabelText('Their chat name');
+    act(() => fixture.loseSecurity());
+    expect(screen.getByRole('heading', { name: 'Chat stopped' })).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Reload' })).not.toBeNull();
+    expect(screen.queryByLabelText('DSA handle')).toBeNull();
   });
 });
 
@@ -299,7 +321,7 @@ describe('identity sign-in screen', () => {
     const button = await screen.findByRole('button', { name: 'Continue with DSA' });
     expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
     fireEvent.click(button);
-    expect(await screen.findByText('Enter your DSA handle to continue.')).toBeTruthy();
+    expect(await screen.findByText('Enter your DSA handle.')).toBeTruthy();
     expect(start).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('DSA handle'), { target: { value: '  alice.example ' } });
     fireEvent.click(button);
@@ -312,6 +334,11 @@ describe('identity sign-in screen', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
     await waitFor(() => expect(runtime.startSignIn).toHaveBeenCalledOnce());
     expect(screen.queryByLabelText('DSA handle')).toBeNull();
+  });
+  it('says why an account without its keys cannot continue', async () => {
+    render(<App runtime={{ ...blocked(), startup: Promise.resolve('recovery-required') } as MatrixRuntime} identity={port('none')} />);
+    expect(await screen.findByRole('heading', { name: 'This browser does not have your keys' })).not.toBeNull();
+    expect(screen.getByLabelText('DSA handle')).not.toBeNull();
   });
   it('shows only a coarse message when the exchange or the start fails', async () => {
     const start = vi.fn(async () => { throw new Error('detail that must not be shown'); });

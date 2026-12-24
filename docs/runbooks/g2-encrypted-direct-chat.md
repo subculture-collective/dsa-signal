@@ -65,7 +65,7 @@ The repository-owned browser ceremony will automate only product navigation and
 bounded observations. The human operator must:
 
 1. complete real OAuth for each account in its own headed persistent browser;
-2. verify that the app's opt-in rehearsal references show the expected account
+2. verify that the app's opt-in technical details show the expected account
    before any room is created;
 3. compare every SAS emoji and decimal over a separate trusted channel and click
    **They match — confirm** independently in both browsers;

@@ -18,13 +18,13 @@ function RetryHarness({ gateway }: { readonly gateway: MatrixGateway }) {
 
 describe('ConversationView mounted behavior', () => {
   it.each([
-    ['unknown identity', { identityKnown: false }, /identity is unknown/],
-    ['approval required', { awaitingApproval: true }, /Identity approval is required/],
-    ['unverified cross-signing', { crossSigningVerified: false }, /cross-signing identity is not verified/],
-    ['unknown device', { devices: [{ deviceId: 'd', known: false, ownerSigned: false, verified: false, ed25519Fingerprint: 'e', curve25519Fingerprint: 'c' }] }, /unknown device/],
-    ['unverified device', { devices: [{ deviceId: 'd', known: true, ownerSigned: true, verified: false, ed25519Fingerprint: 'e', curve25519Fingerprint: 'c' }] }, /unverified device/],
-    ['unsigned device', { devices: [{ deviceId: 'd', known: true, ownerSigned: false, verified: true, ed25519Fingerprint: 'e', curve25519Fingerprint: 'c' }] }, /missing identity approval/],
-    ['not send-ready', { sendReady: false }, /not ready to send/],
+    ['unknown identity', { identityKnown: false }, /does not know this person’s encryption keys/],
+    ['approval required', { awaitingApproval: true }, /encryption keys changed/],
+    ['unverified cross-signing', { crossSigningVerified: false }, /have not verified this person/],
+    ['unknown device', { devices: [{ deviceId: 'd', known: false, ownerSigned: false, verified: false, ed25519Fingerprint: 'e', curve25519Fingerprint: 'c' }] }, /uses a device/],
+    ['unverified device', { devices: [{ deviceId: 'd', known: true, ownerSigned: true, verified: false, ed25519Fingerprint: 'e', curve25519Fingerprint: 'c' }] }, /uses a device/],
+    ['unsigned device', { devices: [{ deviceId: 'd', known: true, ownerSigned: false, verified: true, ed25519Fingerprint: 'e', curve25519Fingerprint: 'c' }] }, /uses a device/],
+    ['not send-ready', { sendReady: false }, /Checking the encryption again/],
   ] as const)('reports the %s trust gate', (_name, changes, expected) => {
     const current = { ...readyTrust(), ...changes, peer: { ...readyTrust().peer, ...changes } } as DirectTrustState;
     render(<TrustWarnings trust={current} />);
@@ -34,7 +34,7 @@ describe('ConversationView mounted behavior', () => {
     const timelineStop = vi.fn(() => { throw new Error('already stopped'); });
     const trustStop = vi.fn();
     const verificationStop = vi.fn();
-    const gateway = { subscribeTimeline: vi.fn(() => timelineStop), subscribeDirectTrust: vi.fn(() => trustStop), subscribeVerification: vi.fn(() => verificationStop) } as unknown as MatrixGateway;
+    const gateway = { localUserId: '@self:own.test', subscribeTimeline: vi.fn(() => timelineStop), subscribeDirectTrust: vi.fn(() => trustStop), subscribeVerification: vi.fn(() => verificationStop) } as unknown as MatrixGateway;
     const feeds = subscribeRoomFeeds(gateway, line(), { timeline: () => undefined, trust: () => undefined, verification: () => undefined });
     feeds.stop();
     expect(timelineStop).toHaveBeenCalledOnce();
@@ -42,7 +42,7 @@ describe('ConversationView mounted behavior', () => {
     expect(verificationStop).toHaveBeenCalledOnce();
 
     const partialStop = vi.fn(() => { throw new Error('cleanup failure'); });
-    const partialGateway = { subscribeTimeline: vi.fn(() => partialStop), subscribeDirectTrust: vi.fn(() => { throw new Error('trust unavailable'); }), subscribeVerification: vi.fn() } as unknown as MatrixGateway;
+    const partialGateway = { localUserId: '@self:own.test', subscribeTimeline: vi.fn(() => partialStop), subscribeDirectTrust: vi.fn(() => { throw new Error('trust unavailable'); }), subscribeVerification: vi.fn() } as unknown as MatrixGateway;
     expect(() => subscribeRoomFeeds(partialGateway, line(), { timeline: () => undefined, trust: () => undefined, verification: () => undefined })).toThrow('trust unavailable');
     expect(partialStop).toHaveBeenCalledOnce();
   });
@@ -51,32 +51,32 @@ describe('ConversationView mounted behavior', () => {
     let trustListener!: (trust: DirectTrustState) => void;
     const transaction = 'opaque-transaction-id';
     const sendDirectText = vi.fn().mockRejectedValueOnce(new Error('indeterminate')).mockResolvedValueOnce(undefined);
-    const gateway = {
+    const gateway = { localUserId: '@self:own.test',
       subscribeTimeline: vi.fn(() => () => undefined),
       subscribeDirectTrust: vi.fn((_room: unknown, listener: typeof trustListener) => { trustListener = listener; return () => undefined; }),
       subscribeVerification: vi.fn(() => () => undefined),
       sendDirectText,
     } as unknown as MatrixGateway;
     render(<RetryHarness gateway={gateway} />);
-    const composer = screen.getByLabelText('Encrypted text') as HTMLTextAreaElement;
+    const composer = screen.getByLabelText('Message') as HTMLTextAreaElement;
     expect(composer.disabled).toBe(true);
     trustListener({ ...readyTrust(), peerUserId: '@wrong:test' as never });
     expect(composer.disabled).toBe(true);
     trustListener(readyTrust());
     await waitFor(() => expect(composer.disabled).toBe(false));
     fireEvent.change(composer, { target: { value: ' keep this exact\n' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Send encrypted text' }));
-    await screen.findByText(/Keep this exact submission and retry only when ready/);
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText('The server did not confirm the message. Try again.');
     expect(composer.disabled).toBe(true);
     expect(screen.queryByText(transaction)).toBeNull();
     trustListener({ ...readyTrust(), sendReady: false });
-    await waitFor(() => expect((screen.getByRole('button', { name: 'Retry exact submission' }) as HTMLButtonElement).disabled).toBe(true));
-    fireEvent.click(screen.getByRole('button', { name: 'Retry exact submission' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement).disabled).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(sendDirectText).toHaveBeenCalledOnce();
     expect(composer.disabled).toBe(true);
     trustListener(readyTrust());
-    await waitFor(() => expect((screen.getByRole('button', { name: 'Retry exact submission' }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole('button', { name: 'Retry exact submission' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(sendDirectText).toHaveBeenCalledTimes(2));
     expect(sendDirectText.mock.calls[0][0]).toEqual(sendDirectText.mock.calls[1][0]);
     expect(sendDirectText.mock.calls[0][0]).toMatchObject({ roomId: room, peerUserId: peer, body: ' keep this exact\n' });
@@ -85,33 +85,33 @@ describe('ConversationView mounted behavior', () => {
   it.each(['cancelled', 'failed'] as const)('offers a new comparison after a %s one, unless the person is verified', async phase => {
     let verificationListener!: (state: VerificationState) => void; let trustListener!: (trust: DirectTrustState) => void;
     const initiateSas = vi.fn(async () => undefined).mockRejectedValueOnce(new Error('not ready yet'));
-    const gateway = {
+    const gateway = { localUserId: '@self:own.test',
       subscribeTimeline: () => () => undefined,
       subscribeDirectTrust: (_room: unknown, listener: typeof trustListener) => { trustListener = listener; return () => undefined; },
       subscribeVerification: (_room: unknown, listener: typeof verificationListener) => { verificationListener = listener; return () => undefined; },
       initiateSas,
     } as unknown as MatrixGateway;
     render(<ConversationView conversation={line()} gateway={gateway} onPendingAttempt={() => true} />);
-    const request = () => screen.getByRole('button', { name: 'Request verification' }) as HTMLButtonElement;
+    const request = () => screen.getByRole('button', { name: 'Start comparing' }) as HTMLButtonElement;
     fireEvent.click(request());
     await waitFor(() => expect(request().disabled).toBe(false));
     fireEvent.click(request());
     verificationListener({ roomId: room, peerUserId: peer, roomEpoch: 1, direction: 'outgoing', phase: 'requested' });
-    await screen.findByRole('button', { name: 'Cancel request' });
+    await screen.findByRole('button', { name: 'Cancel' });
     verificationListener({ roomId: room, peerUserId: peer, roomEpoch: 1, direction: 'outgoing', phase });
-    await screen.findByText(new RegExp(`Verification ${phase}`));
+    await screen.findByText(phase === 'failed' ? /The comparison failed/ : /The comparison was cancelled/);
     fireEvent.click(request());
     expect(initiateSas).toHaveBeenCalledTimes(3);
     trustListener(readyTrust());
-    await screen.findByText('You have verified this person.');
-    expect(screen.queryByRole('button', { name: 'Request verification' })).toBeNull();
+    await screen.findByText(/You have verified this person/);
+    expect(screen.queryByRole('button', { name: 'Start comparing' })).toBeNull();
   });
 
   it('submits each SAS action only once while it is in flight', async () => {
     let verificationListener!: (state: VerificationState) => void;
     let release!: () => void;
     const confirmSas = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
-    const gateway = {
+    const gateway = { localUserId: '@self:own.test',
       subscribeTimeline: () => () => undefined,
       subscribeDirectTrust: () => () => undefined,
       subscribeVerification: (_room: unknown, listener: typeof verificationListener) => { verificationListener = listener; return () => undefined; },
@@ -122,7 +122,7 @@ describe('ConversationView mounted behavior', () => {
     verificationListener({ roomId: room, peerUserId: peer, roomEpoch: 2, direction: 'incoming', phase: 'sas-shown', sas: { emojis: [{ emoji: '❌', label: 'stale' }], decimals: [1, 2, 3] } });
     expect(screen.queryByText('❌')).toBeNull();
     verificationListener({ roomId: room, peerUserId: peer, roomEpoch: 1, direction: 'incoming', phase: 'sas-shown', sas: { emojis: [{ emoji: '🐙', label: 'octopus' }], decimals: [123, 456, 789] } });
-    const confirm = await screen.findByRole('button', { name: 'They match — confirm' });
+    const confirm = await screen.findByRole('button', { name: 'They match' });
     fireEvent.click(confirm); fireEvent.click(confirm);
     expect(confirmSas).toHaveBeenCalledOnce();
     release();
@@ -133,12 +133,12 @@ describe('ConversationView mounted behavior', () => {
   it('submits once when both clicks come as soon as the button is on the screen', async () => {
     let verificationListener!: (state: VerificationState) => void;
     const confirmSas = vi.fn(() => new Promise<void>(() => undefined));
-    const gateway = { subscribeTimeline: () => () => undefined, subscribeDirectTrust: () => () => undefined, subscribeVerification: (_room: unknown, listener: typeof verificationListener) => { verificationListener = listener; return () => undefined; }, confirmSas } as unknown as MatrixGateway;
+    const gateway = { localUserId: '@self:own.test', subscribeTimeline: () => () => undefined, subscribeDirectTrust: () => () => undefined, subscribeVerification: (_room: unknown, listener: typeof verificationListener) => { verificationListener = listener; return () => undefined; }, confirmSas } as unknown as MatrixGateway;
     const { container } = render(<ConversationView conversation={line()} gateway={gateway} onPendingAttempt={() => true} />);
     // The observer runs right after React changes the page, before effects that wait for the next paint.
     // The pause lets React redraw between the clicks, as it does between two real ones.
     const clicked = new Promise<void>(resolve => new MutationObserver(async (_changes, observer) => {
-      const confirm = screen.queryByRole('button', { name: 'They match — confirm' });
+      const confirm = screen.queryByRole('button', { name: 'They match' });
       if (!confirm) return;
       observer.disconnect(); confirm.click(); await Promise.resolve(); confirm.click(); resolve();
     }).observe(container, { childList: true, subtree: true }));
@@ -149,7 +149,7 @@ describe('ConversationView mounted behavior', () => {
 
   it('does not render opaque timeline transaction identifiers', async () => {
     let timelineListener!: (messages: readonly TimelineTextMessage[]) => void;
-    const gateway = { subscribeTimeline: (_room: unknown, listener: typeof timelineListener) => { timelineListener = listener; return () => undefined; }, subscribeDirectTrust: () => () => undefined, subscribeVerification: () => () => undefined } as unknown as MatrixGateway;
+    const gateway = { localUserId: '@self:own.test', subscribeTimeline: (_room: unknown, listener: typeof timelineListener) => { timelineListener = listener; return () => undefined; }, subscribeDirectTrust: () => () => undefined, subscribeVerification: () => () => undefined } as unknown as MatrixGateway;
     render(<ConversationView conversation={line()} gateway={gateway} onPendingAttempt={() => true} />);
     timelineListener([{ identity: { roomId: room, peerUserId: peer, roomEpoch: 2 }, localId: 'stale', peerUserId: peer, timestamp: 0, direction: 'incoming', eventId: '$stale' as never, delivery: 'synced', plaintext: 'stale plaintext' }]);
     expect(screen.queryByText('stale plaintext')).toBeNull();
@@ -161,7 +161,7 @@ describe('ConversationView mounted behavior', () => {
   });
 
   it('bidi-isolates the selectable Matrix peer identifier in the conversation header', () => {
-    render(<ConversationView conversation={line()} gateway={{} as MatrixGateway} onPendingAttempt={() => true} />);
+    render(<ConversationView conversation={line()} gateway={{ localUserId: '@self:own.test' } as MatrixGateway} onPendingAttempt={() => true} />);
     const peerHeader = screen.getByText('@peer:test');
     expect(peerHeader.tagName).toBe('BDI');
     expect(peerHeader.getAttribute('dir')).toBe('ltr');
