@@ -7,7 +7,7 @@ SUITE_ISSUER ?=
 FOUNDATION_CA ?= $(or $(XDG_STATE_HOME),$(HOME)/.local/state)/dsa-slate/local-ca.crt
 SUITE := SUITE_FOUNDATION_CA='$(CURDIR)/$(SUITE_DIR)/foundation-ca.crt' docker compose -p dsa-signal-suite --env-file deploy/locks/images.env --env-file $(SUITE_DIR)/suite.env $(if $(SUITE_ISSUER),--env-file '$(SUITE_ISSUER)/chat.env') -f deploy/local/compose.yaml -f deploy/local/suite.compose.yaml --profile full
 
-.PHONY: help deps verify fmt lint test security-contract matrix-policy matrix-negative matrix-oauth-browser task9-local g2-encrypted-direct-chat build api-image web-image compose-config suite-up suite-test suite-down open-pilot-check
+.PHONY: help deps verify fmt lint test security-contract matrix-policy matrix-negative matrix-oauth-browser task9-local g2-encrypted-direct-chat build api-image web-image compose-config suite-up suite-test suite-down staging-up open-pilot-check
 
 help:
 	@awk 'BEGIN {FS = ":.*##"; printf "Commands:\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -63,6 +63,7 @@ web-image: build ## Build and smoke-check the locked web image
 compose-config:
 	docker compose --env-file deploy/locks/images.env --env-file .env.example config --quiet
 	SUITE_FOUNDATION_CA=/dev/null docker compose --env-file deploy/locks/images.env --env-file deploy/local/policy.env -f deploy/local/compose.yaml -f deploy/local/suite.compose.yaml --profile full config --quiet
+	docker compose --env-file deploy/locks/images.env --env-file deploy/local/policy.env --env-file deploy/staging/.env.example -f deploy/local/compose.yaml -f deploy/staging/compose.yaml --profile full config --quiet
 
 $(SUITE_DIR)/suite.env:
 	@node scripts/generate-suite-environment.mjs $(SUITE_DIR)
@@ -82,6 +83,11 @@ suite-test: ## Sign in through a browser against the running suite stack
 suite-down: ## Remove the suite containers, data and throwaway values
 	@test ! -f $(SUITE_DIR)/suite.env || $(SUITE) down --volumes --remove-orphans
 	rm -rf $(SUITE_DIR)
+
+staging-up: ## Build and start staging from deploy/staging/.env; see docs/runbooks/staging.md
+	@test -f secrets/staging/suite.env || node scripts/generate-suite-environment.mjs secrets/staging
+	deploy/staging/compose.sh up -d --build --wait
+	deploy/staging/compose.sh ps --format 'table {{.Service}}\t{{.Status}}'
 
 open-pilot-check:
 	@test -f .gitea/ISSUE_TEMPLATE/open-pilot-task.yaml

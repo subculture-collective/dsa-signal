@@ -1,0 +1,66 @@
+# The routes of ../local/gateway/Caddyfile behind a proxy that handles public HTTPS.
+# Only that proxy may reach port 8080, and only it may set forwarding headers.
+{
+	admin off
+	auto_https disable_redirects
+	servers {
+		trusted_proxies static {$TRUSTED_PROXY}
+	}
+}
+
+(chat) {
+	route {
+		@gatewayHealth path /_gateway/health
+		respond @gatewayHealth "ok" 200
+		@wellknown path /.well-known/matrix/client
+		handle @wellknown {
+			header Access-Control-Allow-Origin "https://{$CHAT_HOST}"
+			header Access-Control-Allow-Methods "GET, OPTIONS"
+			header Vary Origin
+			header Content-Type application/json
+			respond `{"m.homeserver":{"base_url":"https://{$MATRIX_HOST}"}}` 200
+		}
+		@api path /v1/* /oidc/* /health /.well-known/oauth-authorization-server/oidc
+		handle @api {
+			# The API accepts one address here: the visitor's, which it limits sign-in attempts by.
+			reverse_proxy api:8080 {
+				header_up X-Forwarded-For {client_ip}
+			}
+		}
+		handle {
+			# No script but the app's own may run in the page that holds the encryption keys.
+			header Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' https://{$MATRIX_HOST} https://{$AUTH_HOST}; manifest-src 'self'; worker-src 'self' blob:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+			header Referrer-Policy no-referrer
+			header X-Content-Type-Options nosniff
+			reverse_proxy web:80
+		}
+	}
+}
+
+http://{$CHAT_HOST}:8080 {
+	import chat
+}
+
+# For MAS, which accepts only an HTTPS issuer. It trusts this gateway's own certificate authority.
+https://{$CHAT_HOST}:443 {
+	tls internal
+	import chat
+}
+
+http://{$AUTH_HOST}:8080 {
+	reverse_proxy mas:8080
+}
+
+http://{$MATRIX_HOST}:8080 {
+	@denied path /_matrix/federation/* /_matrix/key/* /_synapse/admin/*
+	respond @denied 404
+	@mas path /_matrix/client/*/login /_matrix/client/*/logout /_matrix/client/*/refresh /_matrix/client/*/register
+	handle @mas {
+		reverse_proxy mas:8080
+	}
+	@synapse path /_matrix/client/* /_matrix/media/* /_synapse/client/*
+	handle @synapse {
+		reverse_proxy synapse:8008
+	}
+	respond 404
+}
