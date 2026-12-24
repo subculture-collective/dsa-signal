@@ -22,7 +22,10 @@
 		}
 		@api path /v1/* /oidc/* /health /.well-known/oauth-authorization-server/oidc
 		handle @api {
-			reverse_proxy api:8080
+			# The API accepts one address here: the visitor's, which it limits sign-in attempts by.
+			reverse_proxy api:8080 {
+				header_up X-Forwarded-For {client_ip}
+			}
 		}
 		handle {
 			# No script but the app's own may run in the page that holds the encryption keys.
