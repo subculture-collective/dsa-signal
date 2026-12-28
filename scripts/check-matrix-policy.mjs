@@ -104,7 +104,7 @@ export const normalizeCaddy = (value, root) => {
   };
   return canonical(visit(value));
 };
-const provenanceDigest = "cd357f81ebefd93e065888f0dee24864c3b52b6ea9ca86b097f431a9ee95ea72";
+const provenanceDigest = "fea6e24ca942fdb895d1d475e2e3f0c25c7e4c4388e16156b55f960354006e64";
 const COMMAND_TIMEOUT_MS = 30_000;
 const COMMAND_MAX_BYTES = 1024 * 1024;
 const COMMAND_KILL_GRACE_MS = 100;
@@ -685,8 +685,8 @@ export function checkProvenance(value, locks) {
   const rows = array(value.images);
   if (rows.length !== imageKeys.length) fail();
   const expected = {
-    SYNAPSE_IMAGE: { tag: "matrixdotorg/synapse:v1.156.0", sourceCommit: "be8d90043896fc274be31c1a46c56d7227716b7e", identityRegex: "^https://github\\.com/element-hq/synapse/\\.github/workflows/docker\\.yml@refs/tags/v1\\.156\\.0$" },
-    MAS_IMAGE: { tag: "ghcr.io/element-hq/matrix-authentication-service:1.20.0", sourceCommit: "20a1f660c988e24fa1fe2911c65089c08f1247ed", identityRegex: "^https://github\\.com/element-hq/matrix-authentication-service/\\.github/workflows/build\\.yaml@refs/tags/v1\\.20\\.0$" },
+    SYNAPSE_IMAGE: { tag: "matrixdotorg/synapse:v1.167.1", sourceCommit: "9a0ba17428e6213c923c8e7c1bb5ccb236f19878", identityRegex: "^https://github\\.com/element-hq/synapse/\\.github/workflows/docker\\.yml@refs/tags/v1\\.167\\.1$" },
+    MAS_IMAGE: { tag: "ghcr.io/element-hq/matrix-authentication-service:1.31.1", sourceCommit: "bcdfe61fe56994702f5ccec806ebf04a2a8f4c39", identityRegex: "^https://github\\.com/element-hq/matrix-authentication-service/\\.github/workflows/build\\.yaml@refs/tags/v1\\.31\\.1$" },
     POSTGRES_IMAGE: { tag: "postgres:17.10-bookworm", sourceCommit: "4f9ced003ba58a854656ba150d146243d27ae3ac" },
     CADDY_IMAGE: { tag: "caddy:2.11.4-alpine", sourceCommit: "fba2853501d36e8a72f946ac8cb7ff64d07e48f2" },
     NODE_IMAGE: { tag: "node:24.18.0-alpine3.24", sourceCommit: "303e6c3be0be8010403376712d3018fb99809f86", mappingCommit: "465551ce7cb1975c276a45f1cea20f71909aaa0d" },

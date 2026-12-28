@@ -444,7 +444,7 @@
         "MAS_CONFIG": "/config/config.yaml:/run/secrets/mas-secrets.yaml",
         "SSL_CERT_FILE": "/caddy-ca/root.crt"
       },
-      "image": "ghcr.io/element-hq/matrix-authentication-service@sha256:1b0cc87ca6bd6186172a123228cfc3be4c94522d5ecc71e7baeaf23e48ce883a",
+      "image": "ghcr.io/element-hq/matrix-authentication-service@sha256:35d46757d2f2848c648c497ad0ad1a3bbb34e21034d6fd49a8e75046e63c6255",
       "networks": {
         "matrix-internal": null
       },
@@ -505,7 +505,7 @@
       "environment": {
         "MAS_CONFIG": "/config/config.yaml:/run/secrets/mas-secrets.yaml"
       },
-      "image": "ghcr.io/element-hq/matrix-authentication-service@sha256:1b0cc87ca6bd6186172a123228cfc3be4c94522d5ecc71e7baeaf23e48ce883a",
+      "image": "ghcr.io/element-hq/matrix-authentication-service@sha256:35d46757d2f2848c648c497ad0ad1a3bbb34e21034d6fd49a8e75046e63c6255",
       "networks": {
         "matrix-internal": null
       },
@@ -695,7 +695,7 @@
         ],
         "timeout": "5s"
       },
-      "image": "matrixdotorg/synapse@sha256:d2215c4a0e0bbd304489af228345b31d6857c1a228175471358d3fda187c0d91",
+      "image": "matrixdotorg/synapse@sha256:7349ce7195d8154b9aa1ba683cbae695d94b8eae172819bd3b372b94f2eb0550",
       "networks": {
         "matrix-internal": null
       },
@@ -741,7 +741,7 @@
         "sh",
         "-ec"
       ],
-      "image": "matrixdotorg/synapse@sha256:d2215c4a0e0bbd304489af228345b31d6857c1a228175471358d3fda187c0d91",
+      "image": "matrixdotorg/synapse@sha256:7349ce7195d8154b9aa1ba683cbae695d94b8eae172819bd3b372b94f2eb0550",
       "network_mode": "none",
       "profiles": [
         "full",
