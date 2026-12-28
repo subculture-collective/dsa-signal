@@ -49,7 +49,7 @@ shell history/logs.
 Inspect the approved tag-to-digest evidence before use:
 
 ```bash
-docker buildx imagetools inspect matrixdotorg/synapse:v1.156.0 --raw
+docker buildx imagetools inspect matrixdotorg/synapse:v1.167.1 --raw
 node scripts/resolve-image-digests.mjs
 git diff -- deploy/locks/images.env deploy/locks/images.provenance.json
 ```
