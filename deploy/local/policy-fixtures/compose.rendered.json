@@ -249,7 +249,7 @@
         ],
         "timeout": "5s"
       },
-      "image": "postgres@sha256:4f736ae292687621d4dbe0d499ffd024a36bd2ee7d8ca6f2ccd4c800f047b394",
+      "image": "postgres@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8",
       "networks": {
         "control-internal": null
       },
@@ -293,7 +293,7 @@
     "egress-canary": {
       "command": null,
       "entrypoint": null,
-      "image": "caddy@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648",
+      "image": "caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
       "networks": {
         "canary": {
           "ipv4_address": "10.77.32.10"
@@ -324,7 +324,7 @@
         ],
         "timeout": "5s"
       },
-      "image": "caddy@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648",
+      "image": "caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
       "networks": {
         "control-internal": {
           "ipv4_address": "10.77.31.10"
@@ -395,7 +395,7 @@
         "sh",
         "-ec"
       ],
-      "image": "caddy@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648",
+      "image": "caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
       "network_mode": "none",
       "profiles": [
         "full"
@@ -558,7 +558,7 @@
         "sh",
         "-ec"
       ],
-      "image": "caddy@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648",
+      "image": "caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0",
       "networks": {
         "matrix-internal": null
       },
@@ -586,7 +586,7 @@
         ],
         "timeout": "5s"
       },
-      "image": "postgres@sha256:4f736ae292687621d4dbe0d499ffd024a36bd2ee7d8ca6f2ccd4c800f047b394",
+      "image": "postgres@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8",
       "networks": {
         "matrix-internal": null
       },

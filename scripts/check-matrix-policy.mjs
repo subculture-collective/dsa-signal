@@ -104,7 +104,7 @@ export const normalizeCaddy = (value, root) => {
   };
   return canonical(visit(value));
 };
-const provenanceDigest = "fea6e24ca942fdb895d1d475e2e3f0c25c7e4c4388e16156b55f960354006e64";
+const provenanceDigest = "50b911f9a4b557b7ab111df553287581087b89b0aba9f6c2609432d74f6345d8";
 const COMMAND_TIMEOUT_MS = 30_000;
 const COMMAND_MAX_BYTES = 1024 * 1024;
 const COMMAND_KILL_GRACE_MS = 100;
@@ -679,16 +679,16 @@ export function checkProvenance(value, locks) {
     "resolverRecovery",
     "images",
   ]);
-  equal(value.reviewedOn, "2026-07-23");
-  equal(value.reviewer, "Repository operator approved the PostgreSQL 17.10-bookworm and Caddy 2.11.4-alpine Docker Official Image exceptions via OpenCode session on 2026-07-21 and the Node 24.18.0-alpine3.24 and Nginx 1.29.8-alpine3.23 Docker Official Image exceptions via OpenCode session on 2026-07-23; this is not index-level Cosign verification.");
-  equal(value.commitGate, "The PostgreSQL 17.10-bookworm and Caddy 2.11.4-alpine Docker Official Image exceptions approved on 2026-07-21, and the Node 24.18.0-alpine3.24 and Nginx 1.29.8-alpine3.23 exceptions approved on 2026-07-23, are approved; future digest updates require fresh operator approval and must not imply index-level Cosign verification.");
+  equal(value.reviewedOn, "2026-12-28");
+  equal(value.reviewer, "Repository operator approved the PostgreSQL 17.12-bookworm and Caddy 2.11.9-alpine Docker Official Image exceptions via Claude Code session on 2026-12-28 and the Node 24.18.0-alpine3.24 and Nginx 1.29.8-alpine3.23 Docker Official Image exceptions via OpenCode session on 2026-07-23; this is not index-level Cosign verification.");
+  equal(value.commitGate, "The PostgreSQL 17.12-bookworm and Caddy 2.11.9-alpine Docker Official Image exceptions approved on 2026-12-28, and the Node 24.18.0-alpine3.24 and Nginx 1.29.8-alpine3.23 exceptions approved on 2026-07-23, are approved; future digest updates require fresh operator approval and must not imply index-level Cosign verification.");
   const rows = array(value.images);
   if (rows.length !== imageKeys.length) fail();
   const expected = {
     SYNAPSE_IMAGE: { tag: "matrixdotorg/synapse:v1.167.1", sourceCommit: "9a0ba17428e6213c923c8e7c1bb5ccb236f19878", identityRegex: "^https://github\\.com/element-hq/synapse/\\.github/workflows/docker\\.yml@refs/tags/v1\\.167\\.1$" },
     MAS_IMAGE: { tag: "ghcr.io/element-hq/matrix-authentication-service:1.31.1", sourceCommit: "bcdfe61fe56994702f5ccec806ebf04a2a8f4c39", identityRegex: "^https://github\\.com/element-hq/matrix-authentication-service/\\.github/workflows/build\\.yaml@refs/tags/v1\\.31\\.1$" },
-    POSTGRES_IMAGE: { tag: "postgres:17.10-bookworm", sourceCommit: "4f9ced003ba58a854656ba150d146243d27ae3ac" },
-    CADDY_IMAGE: { tag: "caddy:2.11.4-alpine", sourceCommit: "fba2853501d36e8a72f946ac8cb7ff64d07e48f2" },
+    POSTGRES_IMAGE: { tag: "postgres:17.12-bookworm", sourceCommit: "5f4fd2610c1a678ef1bc7ec2962e39f32d895387" },
+    CADDY_IMAGE: { tag: "caddy:2.11.9-alpine", sourceCommit: "d322e6686bbce5622d98a04c84fadd43b5eb8c58" },
     NODE_IMAGE: { tag: "node:24.18.0-alpine3.24", sourceCommit: "303e6c3be0be8010403376712d3018fb99809f86", mappingCommit: "465551ce7cb1975c276a45f1cea20f71909aaa0d" },
     NGINX_IMAGE: { tag: "nginx:1.29.8-alpine3.23", sourceCommit: "71081b25390771f6b1275ddf7c73c965f304493f", mappingCommit: "f486d54b6d0839d0687d470e5539be40a0ea3854" },
   };
@@ -746,8 +746,8 @@ export function checkProvenance(value, locks) {
     } else {
       keys(row.verification, row.name === "CADDY_IMAGE" ? ["status", "approvalDate", "approver", "reason", "upstreamReleaseTagSsh"] : ["status", "approvalDate", "approver", "reason"]);
       equal(row.verification.status, "operator-approved-docker-official-image-exception");
-      equal(row.verification.approvalDate, row.name === "NODE_IMAGE" || row.name === "NGINX_IMAGE" ? "2026-07-23" : "2026-07-21");
-      equal(row.verification.approver, "repository operator via OpenCode session");
+      equal(row.verification.approvalDate, row.name === "NODE_IMAGE" || row.name === "NGINX_IMAGE" ? "2026-07-23" : "2026-12-28");
+      equal(row.verification.approver, row.name === "NODE_IMAGE" || row.name === "NGINX_IMAGE" ? "repository operator via OpenCode session" : "repository operator via Claude Code session");
       equal(row.verification.reason, row.name === "CADDY_IMAGE" ? "No image-index Cosign evidence; GitHub release-tag SSH verification is upstream-release evidence only." : row.name === "NODE_IMAGE" || row.name === "NGINX_IMAGE" ? "No documented index-level Cosign signatures; exact Docker Official Image exception approved by repository operator." : "No documented index-level Cosign identity for this image.");
       if (row.name === "CADDY_IMAGE") {
         keys(row.verification.upstreamReleaseTagSsh, ["upstreamCommit", "result"]);

@@ -67,8 +67,8 @@ For Synapse and MAS, re-run the exact Cosign commands recorded in
 the GitHub Actions issuer and listed identity regex against the resolved index
 digest. PostgreSQL and Caddy are Docker Official Images with no documented
 index-level Cosign identity here. The repository operator approved the recorded
-Docker Official Image exceptions for PostgreSQL `17.10-bookworm` and Caddy
-`2.11.4-alpine` on 2026-07-21. This approval is not index-level Cosign
+Docker Official Image exceptions for PostgreSQL `17.12-bookworm` and Caddy
+`2.11.9-alpine` on 2026-12-28. This approval is not index-level Cosign
 verification. Any future digest update requires fresh operator approval after
 reviewing its tag, children, source evidence/signature or exception; do not
 reuse this approval. Node `24.18.0-alpine3.24` and Nginx
